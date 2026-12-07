@@ -24,6 +24,18 @@
 
 ---
 
+## 🌿 브랜치 운영 전략 ([#15](https://github.com/sparklings/openconnectsg/issues/15), 2026-12-07)
+
+| 브랜치 | 용도 |
+|---|---|
+| `main` | **릴리스 전용**. `develop`에서 검증된 변경만 반영하여 버전 업그레이드·태그 수행 (hotfix 브랜치 미사용) |
+| `develop` | 기능 개발·수정·패치 등 **모든 작업**. 코드와 함께 바뀌는 문서(CHANGELOG, `docs/`, README, `todo.md`)도 여기서 수정 |
+| `docs` | 기존 `wiki` 브랜치(독립 이력, `main`과 병합 불가). 위키 문서 작업 전용 |
+
+- 이슈의 `Closes #N`은 기본 브랜치(`main`)로 반영될 때 자동 종료되므로, `develop` 작업 이슈는 릴리스 병합 시 종료되거나 수동으로 종료한다.
+
+---
+
 ## 📌 [Feature] Host Bookmark & Auto-VPN Dispatcher (호스트 북마크 및 자동 VPN 실행기)
 
 ### 1. 개요 및 기획 배경
