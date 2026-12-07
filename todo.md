@@ -29,10 +29,10 @@
 | 브랜치 | 용도 |
 |---|---|
 | `main` | **릴리스 전용**. `develop`에서 검증된 변경만 반영하여 버전 업그레이드·태그 수행 (hotfix 브랜치 미사용) |
-| `develop` | 기능 개발·수정·패치 등 **모든 작업**. 코드와 함께 바뀌는 문서(CHANGELOG, `docs/`, README, `todo.md`)도 여기서 수정 |
-| `docs` | 기존 `wiki` 브랜치(독립 이력, `main`과 병합 불가). 위키 문서 작업 전용 |
+| `develop` | **기본 브랜치**. 기능 개발·수정·패치·문서 작업 등 **모든 작업**. 문서(CHANGELOG, `docs/`, README, `todo.md`)도 여기서 수정 |
 
-- 이슈의 `Closes #N`은 기본 브랜치(`main`)로 반영될 때 자동 종료되므로, `develop` 작업 이슈는 릴리스 병합 시 종료되거나 수동으로 종료한다.
+- `docs` 브랜치는 운영하지 않는다([#16](https://github.com/sparklings/openconnectsg/issues/16)). 기존 위키 문서 5개는 `docs/wiki/`로 이동했다.
+- 기본 브랜치가 `develop`이므로 `develop`에 반영되는 `Closes #N`은 이슈를 자동 종료한다.
 
 ---
 
