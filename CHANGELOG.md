@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [1.2.1] - 2026-12-08
+
 ### Added (install self-check, [#23](https://github.com/sparklings/openconnectsg/issues/23) / [#27](https://github.com/sparklings/openconnectsg/issues/27))
 - **`Get-InstallIssues`**: lists missing required files (CLI, tray, bookmark library, icons) in the install folder. `openconnectsg version` prints an *Install check* line; `upgrade` treats a missing file as a reason to reinstall (so an upgrade started by an older version, which only copies its own file list, is completed by the next `upgrade`); `bookmark` / `open` stop with a clear message (`upgrade --force`) instead of a load error.
 - **Tray start self-check**: the tray shows the missing-file notice in its status bar and removes leftover legacy `logs\` folders and NSSM log values of profiles (the old-version upgrade case that previously waited for the next service start).

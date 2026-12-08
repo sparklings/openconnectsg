@@ -377,6 +377,8 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
     It "starts, renders and exits cleanly ($label)" {
       if (-not $interactive) { Set-TestInconclusive 'needs an interactive desktop session'; return }
       $r = & $run $th $sc
+      # A screen capture taken while the display is off / locked / switching is near-empty; that is the desktop, not the app. Retry once.
+      if (@($r.Shots | Where-Object { $_.Length -lt 5000 -and $_.Name -notlike '*menusub*' }).Count -gt 0) { Remove-Item $r.Dir -Recurse -Force -ErrorAction SilentlyContinue; $r = & $run $th $sc }
       try {
         $r.Done | Should Be $true
         $r.Exit | Should Be 0
