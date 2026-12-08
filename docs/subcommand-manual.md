@@ -603,4 +603,24 @@ openconnectsg open <name|id> [--no-connect] [--dry-run] [--no-check] [--yes]
  ==============================================================================
 ```
 
-`--dry-run` 은 VPN 연결이나 클라이언트 실행 없이 터널 상태와 실행될 명령(`wt.exe new-tab ... ssh -p 22 user@host`, `mstsc.exe /v:host:port`, `open https://host/path`)만 출력합니다.
+#### `open` 동작 순서와 옵션
+
+1. **터널 상태 확인**: 매핑된 VPN 서비스가 `Running` 이고 터널 어댑터(`OpenConnect Tunnel`)가 올라와 있으면 `Connected` 로 보고 즉시 3단계로 진행합니다(재연결 없음).
+2. **자동 연결** (`autoConnect=true` 이고 `--no-connect` 가 없을 때): 일반 사용자 세션이면 `connect` 단계만 UAC로 승격(숨김 창)하고 클라이언트는 승격하지 않은 채로 실행합니다. 다른 VPN이 연결되어 있으면 단일 터널 정책에 따라 전환 여부를 `[y/N]` 로 묻습니다(`--yes` 로 생략). 이후 `connectTimeout`(초) 동안 `Connected` 를 기다리며, 초과하면 원인 안내와 함께 종료 코드 1로 끝납니다.
+3. **도달 가능성 점검**: 대상 `host:port` 로 TCP 연결을 시도합니다(`--no-check` 로 생략). 실패하면 원인(호스트 다운, 방화벽, 스플릿 터널 라우트 미전달, 잘못된 포트)을 안내하고 클라이언트를 실행하지 않습니다.
+4. **클라이언트 실행**:
+
+| 프로토콜 | 실행 |
+|---|---|
+| `ssh` | Windows Terminal이 있으면 `wt.exe new-tab --title <name> ssh -p <port> [-i <key>] [user@]host`, 없으면 `ssh.exe -p <port> ...` |
+| `http` / `https` | 기본 브라우저로 `scheme://host[:port][path]` (기본 포트는 생략) |
+| `rdp` | `mstsc.exe /v:host:port` |
+
+| 옵션 | 설명 |
+|---|---|
+| `--no-connect` | VPN이 연결되어 있지 않으면 연결을 시도하지 않고 종료 코드 1로 중단 (`autoConnect=false` 인 북마크도 동일) |
+| `--dry-run` | 아무것도 연결/실행하지 않고 상태와 단계별 계획(실행될 명령 포함)만 출력 |
+| `--no-check` | TCP 도달 가능성 점검 생략 |
+| `--yes` | 단일 터널 전환 확인 생략 |
+
+비밀번호는 북마크에 저장하지 않습니다. SSH는 키(`-Key`) 또는 ssh-agent, 웹/RDP는 브라우저와 Windows 자격 증명 관리자에 인증을 위임합니다.

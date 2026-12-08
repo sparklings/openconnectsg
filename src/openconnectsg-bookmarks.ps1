@@ -582,7 +582,7 @@ function Show-BookmarkDetail {
 
 function Do-Bookmark {
   # $Argv = arguments after the sub-command word (bookmark|bm|open). Returns an exit code: 0 ok, 1 error, 2 usage.
-  param([string[]]$Argv = @(), $Profiles = $null)
+  param([string[]]$Argv = @(), $Profiles = $null, [hashtable]$Deps = @{})
   try {
     $argv = @($Argv | Where-Object { $null -ne $_ })
     $sub = 'list'; $rest = @($argv)
@@ -657,7 +657,7 @@ function Do-Bookmark {
       'open' {
         if ($a.Positional.Count -lt 1) { throw (New-Object System.ArgumentException('Syntax: openconnectsg open <name|id> [--no-connect] [--dry-run] [--no-check] [--yes]')) }
         $target = Find-Bookmark @(Get-Bookmarks -File $file) $a.Positional[0]
-        return (Do-BookmarkOpen $target $Profiles $a.Switches)
+        return (Do-BookmarkOpen $target $Profiles $a.Switches $Deps)
       }
       'help' { Show-BookmarkUsage; return 0 }
       default { Write-Host "Error: Unknown bookmark command '$sub'" -ForegroundColor Red; Show-BookmarkUsage; return 2 }
@@ -672,21 +672,188 @@ function Do-Bookmark {
   }
 }
 
+# ============================================================================
+#  Launcher engine (FR-03, FR-05): tunnel state, auto connect, reachability, client start
+# ============================================================================
+function Get-OpenConnectAdapters {
+  # Names of the "OpenConnect Tunnel" adapters that are up (.NET API: a few ms, no CIM).
+  return @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
+      $_.Description -like 'OpenConnect Tunnel*' -and $_.OperationalStatus -eq 'Up' } | ForEach-Object { $_.Name })
+}
+
+function Get-ProfileTunnelState {
+  # Connected = service Running AND the tunnel adapter (named after the gateway host) is up.
+  # Returns Connected | Connecting | Disconnected. $Adapters: names of up adapters (null = query the system).
+  param($Profile, $Adapters = $null)
+  $st = [string]$Profile.Status
+  if ($st -ne 'Running') {
+    if ($st -match 'Pending') { return 'Connecting' }
+    return 'Disconnected'
+  }
+  if ($null -eq $Adapters) { $Adapters = Get-OpenConnectAdapters }
+  $all = @($Adapters)
+  $gw = ([string]$Profile.Server) -replace ':\d+$', ''
+  $hit = @($all | Where-Object { $_ -eq $gw -or $_ -like "$gw *" })
+  if ($hit.Count -gt 0 -or $all.Count -eq 1) { return 'Connected' }
+  return 'Connecting'
+}
+
+function Test-TcpPort {
+  # True when a TCP connection to host:port succeeds within $TimeoutMs.
+  param([string]$HostName, [int]$Port, [int]$TimeoutMs = 3000)
+  $c = New-Object System.Net.Sockets.TcpClient
+  try {
+    $iar = $c.BeginConnect($HostName, $Port, $null, $null)
+    if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) { return $false }
+    $c.EndConnect($iar)
+    return $c.Connected
+  } catch { return $false }
+  finally { $c.Close() }
+}
+
+function Invoke-BookmarkVpnConnect {
+  # Connects the profile. Non-admin: only the `connect` step is elevated (UAC, hidden window); the caller stays unelevated.
+  param([string]$ProfileName, [bool]$IsAdmin)
+  if ($IsAdmin) {
+    $r = @(Do-Connect @(Get-Profiles) $ProfileName $false)
+    $code = $r | Where-Object { $_ -is [int] } | Select-Object -Last 1
+    if ($null -eq $code) { return 0 }
+    return [int]$code
+  }
+  $self = Join-Path $PSScriptRoot 'openconnectsg.ps1'
+  if (-not (Test-Path $self) -and $binDir) { $self = Join-Path $binDir 'openconnectsg.ps1' }
+  if (-not (Test-Path $self)) { throw "openconnectsg.ps1 not found next to the bookmarks module ($PSScriptRoot)" }
+  $argStr = "-NoProfile -ExecutionPolicy Bypass -File `"$self`" connect `"$ProfileName`""
+  try { $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList $argStr -PassThru -Wait }
+  catch { throw "Elevation was cancelled or failed: $($_.Exception.Message)" }
+  return [int]$p.ExitCode
+}
+
+function Start-BookmarkClient {
+  param($Plan)
+  if ($Plan.Kind -eq 'url') { Start-Process $Plan.Url }
+  else { Start-Process -FilePath $Plan.FilePath -ArgumentList $Plan.ArgumentString }
+}
+
+function Get-BookmarkOpenDeps {
+  # Side-effecting operations as replaceable script blocks (tests substitute fakes).
+  param([hashtable]$Override = @{})
+  $d = @{
+    IsAdmin        = { Test-IsAdmin }
+    GetProfiles    = { @(Get-Profiles) }
+    GetTunnelState = { param($p) Get-ProfileTunnelState $p }
+    Connect        = { param($name, $admin) Invoke-BookmarkVpnConnect $name $admin }
+    TestPort       = { param($h, $port) Test-TcpPort $h $port 3000 }
+    Launch         = { param($plan) Start-BookmarkClient $plan }
+    Confirm        = { param($question) ((Read-BookmarkInput "$question [y/N]" 'n') -match '^(y|yes)$') }
+    Sleep          = { param($ms) Start-Sleep -Milliseconds $ms }
+  }
+  foreach ($k in $Override.Keys) { $d[$k] = $Override[$k] }
+  return $d
+}
+
+function Write-BmStep([string]$Text, [string]$Color = 'Gray') { Write-Host "  $Text" -ForegroundColor $Color }
+
 function Do-BookmarkOpen {
-  param($Bookmark, $Profiles = @(), [hashtable]$Switches = @{})
+  # Returns 0 when the client was started (or, with --dry-run, when the plan was printed); 1 on any failure.
+  param($Bookmark, $Profiles = @(), [hashtable]$Switches = @{}, [hashtable]$Deps = @{})
   $b = $Bookmark
+  $dep = Get-BookmarkOpenDeps $Deps
+  $dry = $Switches.ContainsKey('dryRun')
   $plan = Get-BookmarkLaunchPlan $b
-  $p = Resolve-BookmarkProfile $Profiles $b.vpnProfile
+  $profiles = @($Profiles)
+  $p = Resolve-BookmarkProfile $profiles $b.vpnProfile
   if (-not $p) { throw "VPN profile '$($b.vpnProfile)' of bookmark '$($b.name)' is not registered (see: openconnectsg list)" }
-  $connected = ($p.Status -eq 'Running')
+  $state = & $dep.GetTunnelState $p
+  $others = @($profiles | Where-Object { $_.Name -ne $p.Name -and $_.Status -eq 'Running' })
+  $isAdmin = [bool](& $dep.IsAdmin)
+  $mayConnect = ($b.autoConnect -and -not $Switches.ContainsKey('noConnect'))
+
   Write-BmHeader "Open: $($b.name)"
-  Write-Host ("  {0,-12}: {1} ({2})" -f 'Bookmark', $b.name, $b.id)
-  Write-Host ("  {0,-12}: {1}  [{2}]" -f 'VPN profile', $p.Name, $(if ($connected) { 'connected' } else { 'not connected' }))
-  Write-Host ("  {0,-12}: {1}" -f 'Launch', $plan.Display) -ForegroundColor DarkCyan
-  if ($Switches.ContainsKey('dryRun')) {
-    Write-Host '  Dry run: nothing was connected or started.' -ForegroundColor Yellow
+  Write-BmStep ("{0,-12}: {1} ({2})" -f 'Bookmark', $b.name, $b.id) 'White'
+  Write-BmStep ("{0,-12}: {1}  [{2}]" -f 'VPN profile', $p.Name, $state) 'White'
+  Write-BmStep ("{0,-12}: {1}:{2}  ({3})" -f 'Target', $b.host, $plan.Port, $b.protocol) 'White'
+
+  if ($dry) {
+    Write-Host ''
+    Write-BmStep 'Plan:' 'Cyan'
+    if ($state -eq 'Connected') { Write-BmStep "1. VPN already connected - skip" }
+    elseif ($state -eq 'Connecting') { Write-BmStep "1. VPN is starting - wait up to $($b.connectTimeout)s" }
+    elseif ($mayConnect) {
+      Write-BmStep "1. Connect VPN '$($p.Name)' (timeout $($b.connectTimeout)s; UAC prompt: $(if ($isAdmin) { 'no' } else { 'yes' }))"
+      foreach ($o in $others) { Write-BmStep "   single-tunnel: '$($o.Name)' is connected and would be disconnected (asks first unless --yes)" 'Yellow' }
+    } else { Write-BmStep "1. VPN not connected and $(if ($Switches.ContainsKey('noConnect')) { '--no-connect' } else { 'autoConnect=false' }): would stop here (exit 1)" 'Yellow' }
+    if ($Switches.ContainsKey('noCheck')) { Write-BmStep '2. Reachability check skipped (--no-check)' } else { Write-BmStep "2. Check TCP $($b.host):$($plan.Port)" }
+    Write-BmStep "3. Launch: $($plan.Display)" 'DarkCyan'
+    Write-Host ''
+    Write-BmStep 'Dry run: nothing was connected or started.' 'Yellow'
     Write-BmRule '='
     return 0
   }
-  throw 'Launching is not available yet in this build (use --dry-run).'
+
+  # --- 1. tunnel ---------------------------------------------------------
+  if ($state -eq 'Disconnected') {
+    if (-not $mayConnect) {
+      $why = if ($Switches.ContainsKey('noConnect')) { '--no-connect was given' } else { 'autoConnect is off for this bookmark' }
+      Write-BmStep "VPN '$($p.Name)' is not connected and $why - nothing started." 'Yellow'
+      Write-BmStep "Connect first: openconnectsg connect $($p.Name)" 'DarkGray'
+      Write-BmRule '='
+      return 1
+    }
+    if ($others.Count -gt 0 -and -not $Switches.ContainsKey('yes')) {
+      $names = ($others | ForEach-Object { $_.Name }) -join ', '
+      if (-not (& $dep.Confirm "Single-tunnel policy: '$names' is connected and will be disconnected. Switch to '$($p.Name)'?")) {
+        Write-BmStep "Cancelled; the existing tunnel ($names) was kept." 'Yellow'
+        Write-BmRule '='
+        return 1
+      }
+    }
+    Write-BmStep "Connecting VPN '$($p.Name)'$(if (-not $isAdmin) { ' (approve the UAC prompt)' }) ..." 'Cyan'
+    $code = & $dep.Connect $p.Name $isAdmin
+    if ($code -ne 0) {
+      Write-BmStep "VPN connect failed (exit code $code)." 'Red'
+      Write-BmStep "Details: openconnectsg logs $($p.Name)   |   openconnectsg connect $($p.Name) --debug" 'DarkGray'
+      Write-BmRule '='
+      return 1
+    }
+  }
+  if ($state -ne 'Connected') {
+    $ok = $false
+    for ($i = 0; $i -lt [int]$b.connectTimeout; $i++) {
+      $cur = Resolve-BookmarkProfile @(& $dep.GetProfiles) $b.vpnProfile
+      if ($cur -and (& $dep.GetTunnelState $cur) -eq 'Connected') { $ok = $true; break }
+      & $dep.Sleep 1000
+    }
+    if (-not $ok) {
+      Write-BmStep "VPN '$($p.Name)' did not reach the Connected state within $($b.connectTimeout)s." 'Red'
+      Write-BmStep 'Possible causes: slow gateway, authentication problem, tunnel adapter not created (Wintun).' 'DarkGray'
+      Write-BmStep "Details: openconnectsg logs $($p.Name)   |   openconnectsg connect $($p.Name) --debug" 'DarkGray'
+      Write-BmRule '='
+      return 1
+    }
+    Write-BmStep 'VPN tunnel is up.' 'Green'
+  } else { Write-BmStep 'VPN already connected.' 'Green' }
+
+  # --- 2. reachability -----------------------------------------------------
+  if (-not $Switches.ContainsKey('noCheck')) {
+    if (-not (& $dep.TestPort $b.host $plan.Port)) {
+      Write-BmStep "Cannot reach $($b.host):$($plan.Port) through the tunnel." 'Red'
+      Write-BmStep 'Possible causes: host is down, a firewall blocks the port, the route to this host is not pushed by the VPN (split tunnel), or the port is wrong.' 'DarkGray'
+      Write-BmStep 'Check the route in the tray (Route lookup) or retry with --no-check to start the client anyway.' 'DarkGray'
+      Write-BmRule '='
+      return 1
+    }
+    Write-BmStep "$($b.host):$($plan.Port) is reachable." 'Green'
+  }
+
+  # --- 3. launch -----------------------------------------------------------
+  try { & $dep.Launch $plan }
+  catch {
+    Write-BmStep "Could not start the client: $($_.Exception.Message)" 'Red'
+    Write-BmRule '='
+    return 1
+  }
+  Write-BmStep "Started: $($plan.Display)" 'Green'
+  Write-BmRule '='
+  return 0
 }

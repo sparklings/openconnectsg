@@ -22,7 +22,8 @@ $script:profs = @(
 
 function Invoke-Bm {
   param([string[]]$A)
-  $all = @(& { Do-Bookmark -Argv $A -Profiles $script:profs } *>&1)
+  $deps = @{ IsAdmin = { $true }; GetTunnelState = { param($p) if ($p.Status -eq 'Running') { 'Connected' } else { 'Disconnected' } } }
+  $all = @(& { Do-Bookmark -Argv $A -Profiles $script:profs -Deps $deps } *>&1)
   $rc = @($all | Where-Object { $_ -is [int] }) | Select-Object -Last 1
   $text = ($all | Where-Object { $_ -isnot [int] } | Out-String)
   return [pscustomobject]@{ Rc = $rc; Text = $text }
@@ -295,11 +296,13 @@ Describe 'open --dry-run' {
     [void](Invoke-Bm @('add', '-Name', 'Wiki', '-Host', 'wiki.corp', '-Proto', 'https', '-Vpn', 'seoul', '-File', $f))
     $r1 = Invoke-Bm @('open', 'Web', '--dry-run', '-File', $f)
     $r1.Rc | Should Be 0
-    $r1.Text | Should Match 'not connected'
+    $r1.Text | Should Match '\[Disconnected\]'
+    $r1.Text | Should Match 'Connect VPN'
     $r1.Text | Should Match 'mstsc.exe /v:h.example:3389'
     $r2 = Invoke-Bm @('open', 'Wiki', '--dry-run', '-File', $f)
     $r2.Rc | Should Be 0
-    $r2.Text | Should Match '\[connected\]'
+    $r2.Text | Should Match '\[Connected\]'
+    $r2.Text | Should Match 'already connected'
     $r2.Text | Should Match 'Dry run'
     Remove-Item $f
   }
