@@ -26,6 +26,11 @@ $defaultFile = Join-Path $root 'default.txt'
 $cliPs1      = Join-Path $PSScriptRoot 'openconnectsg.ps1'
 if (-not (Test-Path $cliPs1)) { $cliPs1 = Join-Path $binDir 'openconnectsg.ps1' }
 $taskName    = 'OpenConnectSg Tray'
+# Host bookmarks module (functions only); without it the bookmark UI is simply not offered.
+$bmLib = Join-Path $PSScriptRoot 'openconnectsg-bookmarks.ps1'
+if (-not (Test-Path $bmLib)) { $bmLib = Join-Path $binDir 'openconnectsg-bookmarks.ps1' }
+if (Test-Path $bmLib) { . $bmLib }
+$script:bmAvailable = [bool](Get-Command Get-Bookmarks -ErrorAction SilentlyContinue)
 
 # --- Elevation: service start/stop needs admin. Re-launch elevated once. ---
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -424,6 +429,52 @@ function Get-OverallState($profiles, [bool]$lastFailed) {
   return 'Disconnected'
 }
 
+# ---- Host bookmarks (FR-04): pure helpers (no UI state) ----
+function Get-BookmarkKindText($bm) {
+  switch ([string]$bm.protocol) { 'ssh' { 'SSH' } 'http' { 'Web' } 'https' { 'Web' } 'rdp' { 'RDP' } default { ([string]$bm.protocol).ToUpper() } }
+}
+
+# Health of one bookmark row. $profile: the mapped tray profile (or $null), $hc: @{ Up = bool } from the last port check (or $null).
+function Get-BookmarkHealth($bm, $profile, $hc) {
+  if (-not $profile) { return @{ Key = 'Error'; Text = 'VPN 미등록' } }
+  if ($profile.State -eq 'Connecting') { return @{ Key = 'Connecting'; Text = 'VPN 연결 중…' } }
+  if ($profile.State -ne 'Connected') { return @{ Key = 'Disconnected'; Text = 'VPN 꺼짐' } }
+  if ($null -eq $hc) { return @{ Key = 'Connecting'; Text = '확인 중…' } }
+  if ($hc.Up) { return @{ Key = 'Connected'; Text = '응답' } }
+  return @{ Key = 'Error'; Text = '응답 없음' }
+}
+
+# Texts of one bookmark row (status, name, target, kind, VPN). Used for diff updates.
+function Get-BookmarkRowValues($bm, $health, [string]$vpnDisplay) {
+  return @([string]$health.Text, [string]$bm.name, "$($bm.host):$($bm.port)", (Get-BookmarkKindText $bm), $vpnDisplay)
+}
+
+# Bookmarks grouped by the VPN profile they use (menu: Bookmarks -> [profile] -> bookmark). Groups are ordered by label.
+function Get-BookmarkGroups($bookmarks, $profiles) {
+  $groups = @{}
+  foreach ($b in @($bookmarks)) {
+    $p = Resolve-BookmarkProfile $profiles $b.vpnProfile
+    $key = if ($p) { $p.Name } else { "?$($b.vpnProfile)" }
+    $label = if ($p) { [string]$p.Display } else { "$($b.vpnProfile) (미등록)" }
+    if (-not $groups.ContainsKey($key)) { $groups[$key] = [pscustomobject]@{ Key = $key; Label = $label; Profile = $p; Items = (New-Object System.Collections.ArrayList) } }
+    [void]$groups[$key].Items.Add($b)
+  }
+  return @($groups.Values | Sort-Object Label)
+}
+
+# Builds a normalised, completed bookmark record from the editor's field values (see Merge-BookmarkOptions).
+function New-BookmarkFromFields($Base, [hashtable]$Fields, $Profiles, $Existing) {
+  $opt = @{}
+  foreach ($k in 'name', 'host', 'protocol', 'port', 'user', 'path', 'sshKey', 'description', 'tags', 'connectTimeout', 'vpn') {
+    if ($Fields.ContainsKey($k)) { $opt[$k] = [string]$Fields[$k] }
+  }
+  $sw = @{}
+  if ($Fields.ContainsKey('autoConnect')) { if ($Fields['autoConnect']) { $sw['autoConnect'] = $true } else { $sw['noAutoConnect'] = $true } }
+  $rec = Merge-BookmarkOptions $Base $opt $sw $Profiles
+  $ids = @(@($Existing) | Where-Object { -not $Base -or $_.id -ine $Base.id } | ForEach-Object { $_.id })
+  return (Complete-BookmarkRecord $rec $ids)
+}
+
 function Get-UiScale {
   if ($env:OCSG_TRAY_SCALE) { try { return [Math]::Max(0.75, [double]$env:OCSG_TRAY_SCALE) } catch { } }
   $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
@@ -546,11 +597,31 @@ Set-DoubleBuffered $split
 $layout.Controls.Add($split, 0, 0)
 
 $top = New-Object System.Windows.Forms.TableLayoutPanel
-$top.Dock = 'Fill'; $top.ColumnCount = 1; $top.RowCount = 2
+$top.Dock = 'Fill'; $top.ColumnCount = 1; $top.RowCount = 3
+[void]$top.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
 [void]$top.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
 [void]$top.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
 Set-DoubleBuffered $top
 $split.Panel1.Controls.Add($top)
+
+# View toggle: VPN profiles | host bookmarks (two lists share the same area)
+$viewBar = New-Object System.Windows.Forms.FlowLayoutPanel
+$viewBar.Dock = 'Fill'; $viewBar.AutoSize = $true; $viewBar.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, (S 6))
+function New-ViewToggle([string]$text) {
+  $r = New-Object System.Windows.Forms.RadioButton
+  $r.Appearance = 'Button'; $r.Text = $text; $r.AutoSize = $true; $r.TextAlign = 'MiddleCenter'
+  $r.Padding = New-Object System.Windows.Forms.Padding((S 8), (S 2), (S 8), (S 2)); $r.Margin = New-Object System.Windows.Forms.Padding(0, 0, (S 4), 0)
+  $viewBar.Controls.Add($r); return $r
+}
+$rbProfiles = New-ViewToggle 'VPN 프로필'
+$rbBookmarks = New-ViewToggle '호스트 북마크'
+$rbProfiles.Checked = $true
+if (-not $script:bmAvailable) { $viewBar.Visible = $false }
+$top.Controls.Add($viewBar, 0, 0)
+$listHost = New-Object System.Windows.Forms.Panel
+$listHost.Dock = 'Fill'; $listHost.Margin = New-Object System.Windows.Forms.Padding(0)
+Set-DoubleBuffered $listHost
+$top.Controls.Add($listHost, 0, 1)
 
 $lv = New-Object System.Windows.Forms.ListView
 $lv.Dock = 'Fill'; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.MultiSelect = $false; $lv.HideSelection = $false
@@ -561,7 +632,18 @@ $lv.SmallImageList = New-BadgeImageList
 [void]$lv.Columns.Add('종류', (S 80))
 [void]$lv.Columns.Add('부팅 시 자동', (S 100))
 Set-DoubleBuffered $lv
-$top.Controls.Add($lv, 0, 0)
+$listHost.Controls.Add($lv)
+
+$lvBm = New-Object System.Windows.Forms.ListView
+$lvBm.Dock = 'Fill'; $lvBm.View = 'Details'; $lvBm.FullRowSelect = $true; $lvBm.MultiSelect = $false; $lvBm.HideSelection = $false
+$lvBm.ShowItemToolTips = $true; $lvBm.Visible = $false
+[void]$lvBm.Columns.Add('상태', (S 110))
+[void]$lvBm.Columns.Add('이름', (S 170))
+[void]$lvBm.Columns.Add('대상', (S 190))
+[void]$lvBm.Columns.Add('종류', (S 60))
+[void]$lvBm.Columns.Add('VPN 프로필', (S 150))
+Set-DoubleBuffered $lvBm
+$listHost.Controls.Add($lvBm)
 
 $btnBar = New-Object System.Windows.Forms.FlowLayoutPanel
 $btnBar.Dock = 'Fill'; $btnBar.AutoSize = $true; $btnBar.Margin = New-Object System.Windows.Forms.Padding(0, (S 6), 0, 0)
@@ -575,13 +657,18 @@ $btnDisconnect = New-Btn '연결 해제'
 $btnAdd        = New-Btn '새 프로필…'
 $btnLog        = New-Btn '이벤트 뷰어'
 $btnRefresh    = New-Btn '새로고침'
-$top.Controls.Add($btnBar, 0, 1)
+$btnBmOpen     = New-Btn 'Quick Connect'
+$btnBmManage   = New-Btn '북마크 관리…'
+$btnBmOpen.Visible = $false; $btnBmManage.Visible = $false
+$top.Controls.Add($btnBar, 0, 2)
 
 $tips = New-Object System.Windows.Forms.ToolTip
 $tips.SetToolTip($btnConnect, '선택한 프로필 연결 (Enter)')
 $tips.SetToolTip($btnDisconnect, '선택한 프로필 연결 해제 (Delete)')
 $tips.SetToolTip($btnAdd, '새 프로필 마법사 (Ctrl+N)')
 $tips.SetToolTip($btnRefresh, '즉시 새로고침 (F5)')
+$tips.SetToolTip($btnBmOpen, '선택한 북마크 열기: 필요하면 VPN을 연결한 뒤 SSH / 웹 / 원격 데스크톱 실행 (Enter, 더블클릭)')
+$tips.SetToolTip($btnBmManage, '북마크 추가 / 수정 / 삭제 (Ctrl+B)')
 
 # Network report (RichTextBox so the scroll position can be saved and restored exactly)
 $grp = New-Object System.Windows.Forms.GroupBox
@@ -637,6 +724,17 @@ $script:quitting = $false
 $script:rebuilding = $false
 $script:refreshAt = @()       # pending report refreshes (routes arrive a few seconds after the tunnel comes up)
 $script:lastReport = [DateTime]::MinValue
+$script:bookmarks = @()       # host bookmarks (bookmarks.json), reloaded when the file changes
+$script:bmFileSig = ''
+$script:bmError = ''
+$script:viewMode = 'profiles'
+$script:hc = @{}              # running TCP reachability checks (bookmark id -> client)
+$script:hcState = @{}         # last results (bookmark id -> @{ Up; At })
+$script:hcNextAt = [DateTime]::MinValue
+$script:dlgHook = $null       # test hook, see Register-DialogHook
+$script:dlgTimer = $null
+$script:mg = $null            # bookmark manager dialog state
+$script:ed = $null            # bookmark editor dialog state
 
 function Get-Selected {
   if ($lv.SelectedItems.Count -eq 0) { return $null }
@@ -668,25 +766,33 @@ function Set-NativeTheme($ctrl, [string]$name) {
 function Apply-Theme {
   $p = $script:pal
   $form.BackColor = $p.Back; $form.ForeColor = $p.Fore
-  foreach ($c in @($layout, $top, $btnBar, $lookPanel, $lookBar, $split, $split.Panel1, $split.Panel2, $grp)) { $c.BackColor = $p.Back; $c.ForeColor = $p.Fore }
-  foreach ($c in @($lv, $txt, $tbLook)) { $c.BackColor = $p.Input; $c.ForeColor = $p.Fore }
+  foreach ($c in @($layout, $top, $btnBar, $viewBar, $listHost, $lookPanel, $lookBar, $split, $split.Panel1, $split.Panel2, $grp)) { $c.BackColor = $p.Back; $c.ForeColor = $p.Fore }
+  foreach ($c in @($lv, $lvBm, $txt, $tbLook)) { $c.BackColor = $p.Input; $c.ForeColor = $p.Fore }
   $txtLookRes.BackColor = $p.Back; $txtLookRes.ForeColor = $p.Fore
   foreach ($c in @($lblLook, $chkAuto)) { $c.ForeColor = $p.Fore }
-  foreach ($b in @($btnConnect, $btnDisconnect, $btnAdd, $btnLog, $btnRefresh, $btnLook)) {
+  foreach ($b in @($btnConnect, $btnDisconnect, $btnAdd, $btnLog, $btnRefresh, $btnLook, $btnBmOpen, $btnBmManage)) {
     if ($p.Light) { $b.FlatStyle = 'Standard'; $b.UseVisualStyleBackColor = $true; $b.ForeColor = $p.Fore }
     else { $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderColor = $p.Border; $b.BackColor = $p.Button; $b.ForeColor = $p.Fore }
+  }
+  foreach ($r in @($rbProfiles, $rbBookmarks)) {
+    $r.ForeColor = $p.Fore
+    if ($p.Light) { $r.FlatStyle = 'Standard'; $r.UseVisualStyleBackColor = $true }
+    else { $r.FlatStyle = 'Flat'; $r.FlatAppearance.BorderColor = $p.Border; $r.FlatAppearance.CheckedBackColor = $p.Border; $r.BackColor = $p.Button }
   }
   $statusStrip.BackColor = $p.Panel; $statusStrip.ForeColor = $p.Fore
   $chkAuto.BackColor = $p.Panel
   $lblStatus.ForeColor = $p.Muted; $lblDpi.ForeColor = $p.Muted
   $menu.BackColor = $p.Panel; $menu.ForeColor = $p.Fore
-  $lv.SmallImageList = New-BadgeImageList
+  $oldIl = $lv.SmallImageList
+  $il = New-BadgeImageList
+  $lv.SmallImageList = $il; $lvBm.SmallImageList = $il
+  if ($oldIl) { $oldIl.Dispose() }
   $script:stateSig = ''     # force the list to repaint with the new palette on the next refresh
   if ($form.IsHandleCreated) {
     $dark = if ($p.Light) { 0 } else { 1 }
     [void][OcsgTray.Native]::DwmSetWindowAttribute($form.Handle, 20, [ref]$dark, 4)   # DWMWA_USE_IMMERSIVE_DARK_MODE
     $nt = if ($p.Light) { 'Explorer' } else { 'DarkMode_Explorer' }
-    foreach ($c in @($lv, $txt, $tbLook, $txtLookRes)) { Set-NativeTheme $c $nt }
+    foreach ($c in @($lv, $lvBm, $txt, $tbLook, $txtLookRes)) { Set-NativeTheme $c $nt }
   }
 }
 
@@ -756,6 +862,8 @@ function Update-Buttons {
   $btnAdd.Enabled        = $isAdmin -and -not $busy
   $btnLog.Enabled        = $true
   $chkAuto.Enabled       = $isAdmin
+  $btnBmOpen.Enabled     = [bool](Get-SelectedBookmark) -and -not $busy
+  $btnBmManage.Enabled   = $script:bmAvailable
 }
 
 # The report queries routing/adapters (seconds on a cold start), so it runs in a
@@ -883,6 +991,7 @@ function Rebuild-Menu {
       })
     [void]$menu.Items.Add($it)
   }
+  if ($script:bmAvailable) { [void]$menu.Items.Add('-'); Add-BookmarkMenu }
   [void]$menu.Items.Add('-')
   $d = $menu.Items.Add('모두 연결 해제'); $d.Enabled = $isAdmin -and [bool]$active -and -not $script:job
   $d.Add_Click({ Do-DisconnectProfile $null })
@@ -895,10 +1004,451 @@ function Rebuild-Menu {
   $x.Add_Click({ Exit-Tray })
 }
 
+# ============================================================================
+#  Host bookmarks (FR-04): list, quick connect, health check, management dialogs
+# ============================================================================
+function Get-SelectedBookmark {
+  if ($lvBm.SelectedItems.Count -eq 0) { return $null }
+  $id = [string]$lvBm.SelectedItems[0].Tag
+  return $script:bookmarks | Where-Object { $_.id -eq $id } | Select-Object -First 1
+}
+
+function Find-BookmarkById([string]$id) {
+  return $script:bookmarks | Where-Object { $_.id -eq $id } | Select-Object -First 1
+}
+
+function Set-ViewMode([string]$mode) {
+  $script:viewMode = $mode
+  $isBm = ($mode -eq 'bookmarks')
+  $lv.Visible = -not $isBm; $lvBm.Visible = $isBm
+  foreach ($b in @($btnConnect, $btnDisconnect, $btnAdd)) { $b.Visible = -not $isBm }
+  foreach ($b in @($btnBmOpen, $btnBmManage)) { $b.Visible = $isBm }
+  $script:hcNextAt = [DateTime]::MinValue
+  Update-Buttons
+}
+
+# Re-read bookmarks.json only when the file changed (checked on every tick, so edits made with the CLI show up).
+function Update-BookmarkData {
+  if (-not $script:bmAvailable) { return }
+  $path = Resolve-BookmarkFile
+  $sig = "$path|missing"
+  if (Test-Path -LiteralPath $path) { $fi = Get-Item -LiteralPath $path; $sig = "$path|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)" }
+  if ($sig -eq $script:bmFileSig) { return }
+  $script:bmFileSig = $sig
+  try { $script:bookmarks = @(Get-Bookmarks); $script:bmError = '' }
+  catch { $script:bookmarks = @(); $script:bmError = $_.Exception.Message }
+}
+
+# Diff update of the bookmark list (same approach as the profile list: no Clear(), selection and scroll survive).
+function Sync-BookmarkList {
+  $lvBm.BeginUpdate()
+  try {
+    $list = @($script:bookmarks)
+    $ids = @($list | ForEach-Object { $_.id })
+    foreach ($it in @($lvBm.Items | ForEach-Object { $_ })) { if ($ids -notcontains [string]$it.Tag) { $lvBm.Items.Remove($it) } }
+    $map = @{}
+    foreach ($it in $lvBm.Items) { $map[[string]$it.Tag] = $it }
+    $idx = 0
+    foreach ($b in $list) {
+      $p = Resolve-BookmarkProfile $script:profiles $b.vpnProfile
+      $health = Get-BookmarkHealth $b $p $script:hcState[$b.id]
+      $vpnText = if ($p) { [string]$p.Display } else { "$($b.vpnProfile)" }
+      $vals = Get-BookmarkRowValues $b $health $vpnText
+      $it = $map[$b.id]
+      if (-not $it) {
+        $it = New-Object System.Windows.Forms.ListViewItem($vals[0])
+        for ($i = 1; $i -lt $vals.Count; $i++) { [void]$it.SubItems.Add($vals[$i]) }
+        $it.Tag = $b.id
+        [void]$lvBm.Items.Insert([Math]::Min($idx, $lvBm.Items.Count), $it)
+      } else {
+        for ($i = 0; $i -lt $vals.Count; $i++) { if ($it.SubItems[$i].Text -ne $vals[$i]) { $it.SubItems[$i].Text = $vals[$i] } }
+      }
+      $col = Get-StateColor $health.Key $script:pal
+      if ($it.ForeColor.ToArgb() -ne $col.ToArgb()) { $it.ForeColor = $col }
+      if ($it.ImageKey -ne $health.Key) { $it.ImageKey = $health.Key }
+      $it.ToolTipText = (Get-BookmarkLaunchPlan $b).Display
+      $idx++
+    }
+    if ($lvBm.SelectedItems.Count -eq 0 -and $lvBm.Items.Count -gt 0) { $lvBm.Items[0].Selected = $true }
+  } finally { $lvBm.EndUpdate() }
+}
+
+# ---- Reachability: non-blocking TCP connect per bookmark, only while the bookmark view is on screen ----
+function Start-BookmarkHealthCheck($bm) {
+  $port = if ($null -ne $bm.port) { [int]$bm.port } else { [int](Get-BookmarkDefaultPort $bm.protocol) }
+  $c = New-Object System.Net.Sockets.TcpClient
+  try { $script:hc[$bm.id] = @{ Client = $c; Iar = $c.BeginConnect([string]$bm.host, $port, $null, $null); Started = Get-Date } }
+  catch { $c.Close(); $script:hcState[$bm.id] = @{ Up = $false; At = Get-Date } }
+}
+
+function Update-BookmarkHealth {
+  if (-not $script:bmAvailable) { return }
+  $changed = $false
+  foreach ($id in @($script:hc.Keys)) {
+    $h = $script:hc[$id]
+    $done = $h.Iar.IsCompleted
+    if (-not $done -and ((Get-Date) - $h.Started).TotalSeconds -le 3) { continue }
+    $ok = $false
+    if ($done) { try { $h.Client.EndConnect($h.Iar); $ok = $h.Client.Connected } catch { $ok = $false } }
+    try { $h.Client.Close() } catch { }
+    $script:hc.Remove($id)
+    $script:hcState[$id] = @{ Up = $ok; At = Get-Date }
+    $changed = $true
+  }
+  if ($script:viewMode -eq 'bookmarks' -and $form.Visible -and (Get-Date) -ge $script:hcNextAt) {
+    $script:hcNextAt = (Get-Date).AddSeconds(2)
+    foreach ($b in @($script:bookmarks)) {
+      $p = Resolve-BookmarkProfile $script:profiles $b.vpnProfile
+      if (-not $p -or $p.State -ne 'Connected') {
+        if ($script:hcState.ContainsKey($b.id)) { $script:hcState.Remove($b.id); $changed = $true }
+        continue
+      }
+      $st = $script:hcState[$b.id]
+      if (-not $script:hc.ContainsKey($b.id) -and (-not $st -or ((Get-Date) - $st.At).TotalSeconds -ge 20)) { Start-BookmarkHealthCheck $b }
+    }
+  }
+  if ($changed) { Sync-BookmarkList }
+}
+
+# ---- Quick Connect: runs the CLI launcher (`open`), which connects the VPN when needed and starts the client ----
+function Open-Bookmark($bm) {
+  if (-not $bm -or $script:job) { return }
+  $p = Resolve-BookmarkProfile $script:profiles $bm.vpnProfile
+  if (-not $p) {
+    [void][System.Windows.Forms.MessageBox]::Show($(if ($form.Visible) { $form } else { $null }), "VPN 프로필 '$($bm.vpnProfile)' 이(가) 등록되어 있지 않습니다.", 'OpenConnectSg', 'OK', 'Warning')
+    return
+  }
+  $others = @($script:profiles | Where-Object { $_.Name -ne $p.Name -and $_.State -ne 'Disconnected' })
+  if ($p.State -eq 'Disconnected' -and $others.Count -gt 0) {
+    $names = ($others | ForEach-Object { $_.Display }) -join ', '
+    $ans = [System.Windows.Forms.MessageBox]::Show($(if ($form.Visible) { $form } else { $null }), "단일 터널 정책: '$names' 연결이 해제되고 '$($p.Display)' 에 연결됩니다. 계속할까요?", 'OpenConnectSg', 'YesNo', 'Question')
+    if ($ans -ne 'Yes') { return }
+  }
+  Invoke-Cli "북마크 '$($bm.name)' 열기" @('open', $bm.id, '--yes')
+}
+
+function Update-AfterBookmarkChange {
+  $script:bmFileSig = ''
+  Update-BookmarkData
+  Update-All -Force
+}
+
+# ---- Dialogs ----
+function Set-DialogTheme($dlg) {
+  $p = $script:pal
+  $dlg.BackColor = $p.Back; $dlg.ForeColor = $p.Fore
+  $stack = New-Object System.Collections.Stack
+  $stack.Push($dlg)
+  while ($stack.Count -gt 0) {
+    $c = $stack.Pop()
+    foreach ($ch in $c.Controls) {
+      $stack.Push($ch)
+      if ($ch -is [System.Windows.Forms.Button]) {
+        if ($p.Light) { $ch.FlatStyle = 'Standard'; $ch.UseVisualStyleBackColor = $true; $ch.ForeColor = $p.Fore }
+        else { $ch.FlatStyle = 'Flat'; $ch.FlatAppearance.BorderColor = $p.Border; $ch.BackColor = $p.Button; $ch.ForeColor = $p.Fore }
+      } elseif ($ch -is [System.Windows.Forms.TextBoxBase] -or $ch -is [System.Windows.Forms.ComboBox] -or $ch -is [System.Windows.Forms.ListView] -or $ch -is [System.Windows.Forms.NumericUpDown]) {
+        $ch.BackColor = $p.Input; $ch.ForeColor = $p.Fore
+      } else { $ch.BackColor = $p.Back; $ch.ForeColor = $p.Fore }
+    }
+  }
+  $dlg.Add_HandleCreated({
+      param($s, $e)
+      $dark = if ($script:pal.Light) { 0 } else { 1 }
+      [void][OcsgTray.Native]::DwmSetWindowAttribute($s.Handle, 20, [ref]$dark, 4)
+    })
+}
+
+# Test hook: a script block in $script:dlgHook runs once ~0.7 s after the next dialog is shown (screenshots in tests/tools).
+function Register-DialogHook($dlg) {
+  $dlg.Add_Shown({
+      param($s, $e)
+      if (-not $script:dlgHook) { return }
+      $t = New-Object System.Windows.Forms.Timer
+      $t.Interval = 700
+      $t.Tag = $s
+      $script:dlgTimer = $t
+      $t.Add_Tick({
+          param($ts, $te)
+          $ts.Stop()
+          $h = $script:dlgHook; $script:dlgHook = $null
+          try { & $h $ts.Tag } catch { [System.IO.File]::AppendAllText($script:errLog, "dialog hook: $($_ | Out-String)`r`n") }
+          $ts.Dispose()
+        })
+      $t.Start()
+    })
+}
+
+function New-DialogLabel([string]$text) {
+  $l = New-Object System.Windows.Forms.Label
+  $l.Text = $text; $l.AutoSize = $true; $l.Anchor = 'Left'
+  $l.Margin = New-Object System.Windows.Forms.Padding(0, (S 6), (S 10), (S 6))
+  return $l
+}
+
+function New-DialogText([int]$width = 300) {
+  $t = New-Object System.Windows.Forms.TextBox
+  $t.Width = (S $width); $t.Margin = New-Object System.Windows.Forms.Padding(0, (S 3), 0, (S 3))
+  return $t
+}
+
+# Add / edit one bookmark. Returns $true when the file was written.
+function Show-BookmarkEditor($Base, $All) {
+  $profs = @($script:profiles)
+  $dlg = New-Object System.Windows.Forms.Form
+  $dlg.Text = $(if ($Base) { '북마크 수정' } else { '북마크 추가' })
+  $dlg.Font = $font; $dlg.AutoScaleMode = 'None'; $dlg.FormBorderStyle = 'FixedDialog'
+  $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false; $dlg.ShowInTaskbar = $false
+  $dlg.AutoSize = $true; $dlg.AutoSizeMode = 'GrowAndShrink'
+  $dlg.StartPosition = $(if ($form.Visible) { 'CenterParent' } else { 'CenterScreen' })
+
+  $tl = New-Object System.Windows.Forms.TableLayoutPanel
+  $tl.AutoSize = $true; $tl.AutoSizeMode = 'GrowAndShrink'; $tl.ColumnCount = 2
+  $tl.Padding = New-Object System.Windows.Forms.Padding((S 14), (S 12), (S 14), (S 8))
+  [void]$tl.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+  [void]$tl.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('AutoSize')))
+
+  $ed = @{ All = @($All); Base = $Base; Profiles = $profs; Saved = $false; LastDefault = '' }
+  $ed.Name = New-DialogText; $ed.Host = New-DialogText
+  $ed.Proto = New-Object System.Windows.Forms.ComboBox
+  $ed.Proto.DropDownStyle = 'DropDownList'; $ed.Proto.Width = (S 120); $ed.Proto.Margin = New-Object System.Windows.Forms.Padding(0, (S 3), 0, (S 3))
+  [void]$ed.Proto.Items.AddRange(@('ssh', 'http', 'https', 'rdp'))
+  $ed.Port = New-DialogText 90
+  $ed.Vpn = New-Object System.Windows.Forms.ComboBox
+  $ed.Vpn.DropDownStyle = 'DropDownList'; $ed.Vpn.Width = (S 300); $ed.Vpn.Margin = New-Object System.Windows.Forms.Padding(0, (S 3), 0, (S 3))
+  $ed.VpnNames = @($profs | ForEach-Object { $_.Name })
+  foreach ($p in $profs) { [void]$ed.Vpn.Items.Add("$($p.Display)  [$($p.Host)]") }
+  $ed.User = New-DialogText; $ed.Path = New-DialogText; $ed.Key = New-DialogText; $ed.Desc = New-DialogText; $ed.Tags = New-DialogText
+  $ed.Timeout = New-Object System.Windows.Forms.NumericUpDown
+  $ed.Timeout.Minimum = 1; $ed.Timeout.Maximum = 600; $ed.Timeout.Value = 30; $ed.Timeout.Width = (S 90)
+  $ed.Timeout.Margin = New-Object System.Windows.Forms.Padding(0, (S 3), 0, (S 3))
+  $ed.Auto = New-Object System.Windows.Forms.CheckBox
+  $ed.Auto.Text = '필요하면 VPN을 자동으로 연결'; $ed.Auto.AutoSize = $true; $ed.Auto.Checked = $true
+  $script:ed = $ed
+
+  $ed.Proto.Add_SelectedIndexChanged({
+      $e = $script:ed
+      $proto = [string]$e.Proto.SelectedItem
+      $e.Path.Enabled = ($proto -eq 'http' -or $proto -eq 'https')
+      $e.Key.Enabled = ($proto -eq 'ssh')
+      $new = "$(Get-BookmarkDefaultPort $proto)"
+      if ($e.Port.Text.Trim() -eq '' -or $e.Port.Text.Trim() -eq $e.LastDefault) { $e.Port.Text = $new }
+      $e.LastDefault = $new
+    })
+
+  if ($Base) {
+    $ed.Name.Text = $Base.name; $ed.Host.Text = $Base.host
+    $ed.Proto.SelectedItem = $Base.protocol
+    $ed.Port.Text = "$($Base.port)"
+    $bp = Resolve-BookmarkProfile $profs $Base.vpnProfile
+    if ($bp) { $ed.Vpn.SelectedIndex = [array]::IndexOf($ed.VpnNames, $bp.Name) }
+    $ed.User.Text = $Base.user; $ed.Path.Text = $Base.path; $ed.Key.Text = $Base.sshKey
+    $ed.Desc.Text = $Base.description; $ed.Tags.Text = (@($Base.tags) -join ',')
+    $ed.Timeout.Value = [Math]::Min(600, [Math]::Max(1, [int]$Base.connectTimeout))
+    $ed.Auto.Checked = [bool]$Base.autoConnect
+  } else {
+    $ed.Proto.SelectedIndex = 0
+    $pick = @($profs | Where-Object { $_.IsDefault }) + @($profs | Where-Object { $_.State -eq 'Connected' }) + @($profs) | Select-Object -First 1
+    if ($pick) { $ed.Vpn.SelectedIndex = [array]::IndexOf($ed.VpnNames, $pick.Name) }
+  }
+
+  $rows = @(
+    @('이름', $ed.Name), @('호스트 (IP/이름)', $ed.Host), @('프로토콜', $ed.Proto), @('포트', $ed.Port), @('VPN 프로필', $ed.Vpn),
+    @('사용자 (선택)', $ed.User), @('경로 (웹)', $ed.Path), @('SSH 키 파일', $ed.Key), @('설명', $ed.Desc), @('태그 (쉼표)', $ed.Tags),
+    @('연결 대기 (초)', $ed.Timeout), @('', $ed.Auto))
+  $i = 0
+  foreach ($r in $rows) {
+    $tl.RowCount = $i + 1
+    $tl.Controls.Add((New-DialogLabel $r[0]), 0, $i)
+    $tl.Controls.Add($r[1], 1, $i)
+    $i++
+  }
+
+  $btnOk = New-Object System.Windows.Forms.Button
+  $btnOk.Text = '저장'; $btnOk.AutoSize = $true
+  $btnCancel = New-Object System.Windows.Forms.Button
+  $btnCancel.Text = '취소'; $btnCancel.AutoSize = $true; $btnCancel.DialogResult = 'Cancel'
+  $bar = New-Object System.Windows.Forms.FlowLayoutPanel
+  $bar.FlowDirection = 'RightToLeft'; $bar.AutoSize = $true; $bar.Dock = 'Fill'
+  $bar.Margin = New-Object System.Windows.Forms.Padding(0, (S 8), 0, 0)
+  $bar.Controls.AddRange(@($btnCancel, $btnOk))
+  $tl.RowCount = $i + 1
+  $tl.Controls.Add($bar, 0, $i); $tl.SetColumnSpan($bar, 2)
+  $dlg.Controls.Add($tl)
+  $dlg.AcceptButton = $btnOk; $dlg.CancelButton = $btnCancel
+
+  $btnOk.Add_Click({
+      $e = $script:ed
+      try {
+        $vi = $e.Vpn.SelectedIndex
+        $f = @{
+          name = $e.Name.Text; host = $e.Host.Text; protocol = [string]$e.Proto.SelectedItem; port = $e.Port.Text
+          vpn = $(if ($vi -ge 0) { $e.VpnNames[$vi] } else { '' }); user = $e.User.Text
+          path = $(if ($e.Path.Enabled) { $e.Path.Text } else { '' }); sshKey = $(if ($e.Key.Enabled) { $e.Key.Text } else { '' })
+          description = $e.Desc.Text; tags = $e.Tags.Text; connectTimeout = [string]$e.Timeout.Value; autoConnect = $e.Auto.Checked
+        }
+        $rec = New-BookmarkFromFields $e.Base $f $e.Profiles $e.All
+        $new = if ($e.Base) { @($e.All | ForEach-Object { if ($_.id -ieq $e.Base.id) { $rec } else { $_ } }) } else { @($e.All) + $rec }
+        [void](Save-Bookmarks -Bookmarks $new)
+        $e.Saved = $true
+        $this.FindForm().DialogResult = 'OK'
+      } catch {
+        [void][System.Windows.Forms.MessageBox]::Show($this.FindForm(), $_.Exception.Message, 'OpenConnectSg', 'OK', 'Warning')
+      }
+    })
+
+  Set-DialogTheme $dlg
+  Register-DialogHook $dlg
+  $owner = if ($form.Visible) { $form } else { $null }
+  [void]$dlg.ShowDialog($owner)
+  $saved = $ed.Saved
+  $dlg.Dispose()
+  return $saved
+}
+
+function Update-ManagerList {
+  $m = $script:mg
+  try { $m.Items = @(Get-Bookmarks) }
+  catch {
+    $m.Items = @()
+    [void][System.Windows.Forms.MessageBox]::Show($m.Dlg, "북마크 파일을 읽을 수 없습니다: $($_.Exception.Message)", 'OpenConnectSg', 'OK', 'Warning')
+  }
+  $m.List.BeginUpdate()
+  try {
+    $m.List.Items.Clear()
+    foreach ($b in $m.Items) {
+      $p = Resolve-BookmarkProfile $script:profiles $b.vpnProfile
+      $vpnText = if ($p) { [string]$p.Display } else { "$($b.vpnProfile) (미등록)" }
+      $it = New-Object System.Windows.Forms.ListViewItem([string]$b.name)
+      foreach ($t in @("$($b.host):$($b.port)", (Get-BookmarkKindText $b), $vpnText, $(if ($b.autoConnect) { '예' } else { '아니오' }))) { [void]$it.SubItems.Add($t) }
+      $it.Tag = $b.id
+      [void]$m.List.Items.Add($it)
+    }
+    if ($m.List.Items.Count -gt 0) { $m.List.Items[0].Selected = $true }
+  } finally { $m.List.EndUpdate() }
+  $has = ($m.List.Items.Count -gt 0)
+  $m.Edit.Enabled = $has; $m.Remove.Enabled = $has
+}
+
+function Get-ManagerSelected {
+  $m = $script:mg
+  if ($m.List.SelectedItems.Count -eq 0) { return $null }
+  $id = [string]$m.List.SelectedItems[0].Tag
+  return $m.Items | Where-Object { $_.id -eq $id } | Select-Object -First 1
+}
+
+function Invoke-ManagerAdd {
+  if (Show-BookmarkEditor $null $script:mg.Items) { Update-ManagerList; Update-AfterBookmarkChange }
+}
+
+function Invoke-ManagerEdit {
+  $b = Get-ManagerSelected
+  if ($b -and (Show-BookmarkEditor $b $script:mg.Items)) { Update-ManagerList; Update-AfterBookmarkChange }
+}
+
+function Invoke-ManagerRemove {
+  $m = $script:mg
+  $b = Get-ManagerSelected
+  if (-not $b) { return }
+  $ans = [System.Windows.Forms.MessageBox]::Show($m.Dlg, "북마크 '$($b.name)' 을(를) 삭제할까요?", 'OpenConnectSg', 'YesNo', 'Question')
+  if ($ans -ne 'Yes') { return }
+  try {
+    [void](Save-Bookmarks -Bookmarks @($m.Items | Where-Object { $_.id -ne $b.id }))
+  } catch {
+    [void][System.Windows.Forms.MessageBox]::Show($m.Dlg, $_.Exception.Message, 'OpenConnectSg', 'OK', 'Warning')
+    return
+  }
+  Update-ManagerList; Update-AfterBookmarkChange
+}
+
+# Ctrl+B: bookmark management dialog (add / edit / remove).
+function Show-BookmarkManager {
+  if (-not $script:bmAvailable) { return }
+  $dlg = New-Object System.Windows.Forms.Form
+  $dlg.Text = '호스트 북마크 관리'; $dlg.Font = $font; $dlg.AutoScaleMode = 'None'
+  $dlg.ShowInTaskbar = $false; $dlg.KeyPreview = $true
+  $dlg.StartPosition = $(if ($form.Visible) { 'CenterParent' } else { 'CenterScreen' })
+  $dlg.ClientSize = New-Object System.Drawing.Size((S 760), (S 400))
+  $dlg.MinimumSize = New-Object System.Drawing.Size((S 560), (S 300))
+  $tl = New-Object System.Windows.Forms.TableLayoutPanel
+  $tl.Dock = 'Fill'; $tl.ColumnCount = 1; $tl.RowCount = 2
+  $tl.Padding = New-Object System.Windows.Forms.Padding((S 10))
+  [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
+  [void]$tl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+  $list = New-Object System.Windows.Forms.ListView
+  $list.Dock = 'Fill'; $list.View = 'Details'; $list.FullRowSelect = $true; $list.MultiSelect = $false; $list.HideSelection = $false
+  foreach ($c in @(@('이름', 180), @('대상', 200), @('종류', 70), @('VPN 프로필', 170), @('자동 연결', 80))) { [void]$list.Columns.Add($c[0], (S $c[1])) }
+  Set-DoubleBuffered $list
+  $bar = New-Object System.Windows.Forms.FlowLayoutPanel
+  $bar.Dock = 'Fill'; $bar.AutoSize = $true; $bar.Margin = New-Object System.Windows.Forms.Padding(0, (S 6), 0, 0)
+  $mk = {
+    param($text)
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $text; $b.AutoSize = $true; $b.Padding = New-Object System.Windows.Forms.Padding((S 8), (S 2), (S 8), (S 2))
+    $bar.Controls.Add($b); return $b
+  }
+  $btnAddB = & $mk '추가…'; $btnEditB = & $mk '수정…'; $btnRemB = & $mk '삭제'; $btnCloseB = & $mk '닫기'
+  $btnCloseB.DialogResult = 'Cancel'; $dlg.CancelButton = $btnCloseB
+  $tl.Controls.Add($list, 0, 0); $tl.Controls.Add($bar, 0, 1)
+  $dlg.Controls.Add($tl)
+  $script:mg = @{ Dlg = $dlg; List = $list; Items = @(); Edit = $btnEditB; Remove = $btnRemB }
+  $btnAddB.Add_Click({ Invoke-ManagerAdd })
+  $btnEditB.Add_Click({ Invoke-ManagerEdit })
+  $btnRemB.Add_Click({ Invoke-ManagerRemove })
+  $list.Add_DoubleClick({ Invoke-ManagerEdit })
+  $dlg.Add_KeyDown({
+      param($s, $e)
+      if ($e.KeyCode -eq 'Insert') { $e.Handled = $true; Invoke-ManagerAdd }
+      elseif ($e.KeyCode -eq 'Delete' -and $script:mg.List.Focused) { $e.Handled = $true; Invoke-ManagerRemove }
+      elseif ($e.KeyCode -eq 'Enter' -and $script:mg.List.Focused) { $e.Handled = $true; Invoke-ManagerEdit }
+    })
+  Set-DialogTheme $dlg
+  Register-DialogHook $dlg
+  Update-ManagerList
+  $owner = if ($form.Visible) { $form } else { $null }
+  [void]$dlg.ShowDialog($owner)
+  $dlg.Dispose()
+  $script:mg = $null
+}
+
+# Tray menu: Bookmarks -> [VPN profile] -> bookmark (SSH / Web / RDP)
+function Add-BookmarkMenu {
+  $rootItem = New-Object System.Windows.Forms.ToolStripMenuItem('북마크 (Bookmarks)')
+  $rootItem.BackColor = $script:pal.Panel; $rootItem.ForeColor = $script:pal.Fore
+  $groups = @(Get-BookmarkGroups $script:bookmarks $script:profiles)
+  if ($groups.Count -eq 0) {
+    $none = New-Object System.Windows.Forms.ToolStripMenuItem('(북마크 없음)')
+    $none.Enabled = $false; $none.BackColor = $script:pal.Panel; $none.ForeColor = $script:pal.Fore
+    [void]$rootItem.DropDownItems.Add($none)
+  }
+  foreach ($g in $groups) {
+    $gi = New-Object System.Windows.Forms.ToolStripMenuItem([string]$g.Label)
+    $gi.BackColor = $script:pal.Panel; $gi.ForeColor = $script:pal.Fore
+    if ($g.Profile -and $g.Profile.State -eq 'Connected') { $gi.Checked = $true }
+    foreach ($b in $g.Items) {
+      $bi = New-Object System.Windows.Forms.ToolStripMenuItem("$($b.name)  ($(Get-BookmarkKindText $b))")
+      $bi.Tag = $b.id
+      $bi.ToolTipText = "$($b.host):$($b.port)"
+      $bi.Enabled = [bool]$g.Profile -and -not $script:job
+      $bi.BackColor = $script:pal.Panel; $bi.ForeColor = $script:pal.Fore
+      $bi.Add_Click({ Open-Bookmark (Find-BookmarkById ([string]$this.Tag)) })
+      [void]$gi.DropDownItems.Add($bi)
+    }
+    [void]$rootItem.DropDownItems.Add($gi)
+  }
+  [void]$rootItem.DropDownItems.Add('-')
+  $manageItem = New-Object System.Windows.Forms.ToolStripMenuItem('북마크 관리…  (Ctrl+B)')
+  $manageItem.BackColor = $script:pal.Panel; $manageItem.ForeColor = $script:pal.Fore
+  $manageItem.Add_Click({ Show-BookmarkManager })
+  [void]$rootItem.DropDownItems.Add($manageItem)
+  [void]$menu.Items.Add($rootItem)
+}
+
 function Update-All([switch]$Force) {
   $list = Get-TrayProfiles
   foreach ($p in $list) { $p | Add-Member -NotePropertyName State -NotePropertyValue (Get-ConnState $p) -Force }
+  Update-BookmarkData
   $sig = ($list | ForEach-Object { "$($_.Name)|$($_.State)|$($_.IsDefault)|$($_.Alias)" }) -join ';'
+  $sig = "$sig#$script:bmFileSig"
   $script:profiles = $list
   if (-not $Force -and $sig -eq $script:stateSig) { Update-Buttons; return }
   $script:stateSig = $sig
@@ -907,6 +1457,7 @@ function Update-All([switch]$Force) {
 
   $script:rebuilding = $true   # suppress SelectedIndexChanged reports while rows are synchronised
   Sync-ProfileList $list
+  if ($script:bmAvailable) { Sync-BookmarkList }
   $script:rebuilding = $false
 
   Set-WindowIcons (Get-OverallState $list $script:lastFailed)
@@ -917,6 +1468,7 @@ function Update-All([switch]$Force) {
     if ($isAdmin) { $lblStatus.Text = "갱신 $(Get-Date -Format 'HH:mm:ss')" }
     else { $lblStatus.Text = '관리자 권한이 아니어서 보기 전용입니다.' }
   }
+  if ($script:bmError) { $msg = '북마크 파일 오류: ' + $script:bmError; $lblStatus.Text = $msg.Substring(0, [Math]::Min(150, $msg.Length)) }
   Rebuild-Menu
   Update-Buttons
   Update-Report
@@ -933,6 +1485,11 @@ $lv.Add_DoubleClick({
 $btnConnect.Add_Click({ Do-ConnectProfile (Get-Selected) })
 $btnDisconnect.Add_Click({ Do-DisconnectProfile (Get-Selected) })
 $btnRefresh.Add_Click({ Update-All -Force })
+$rbBookmarks.Add_CheckedChanged({ Set-ViewMode $(if ($rbBookmarks.Checked) { 'bookmarks' } else { 'profiles' }) })
+$lvBm.Add_SelectedIndexChanged({ if (-not $script:rebuilding) { Update-Buttons } })
+$lvBm.Add_DoubleClick({ Open-Bookmark (Get-SelectedBookmark) })
+$btnBmOpen.Add_Click({ Open-Bookmark (Get-SelectedBookmark) })
+$btnBmManage.Add_Click({ Show-BookmarkManager })
 function Open-EventViewer {
   # Text logs are deprecated: open Windows Event Viewer at the OpenConnectSg Custom View.
   try {
@@ -968,15 +1525,49 @@ $chkAuto.Add_Click({
     $chkAuto.Checked = Test-AutoStart
   })
 
-# Keyboard shortcuts: F5 refresh, Enter connect, Delete disconnect, Ctrl+N new profile (Ctrl+B bookmarks arrives with #9)
+# Keyboard shortcuts: F5 refresh, Enter connect / open bookmark, Delete disconnect, Ctrl+N new profile, Ctrl+B bookmark manager
 $form.Add_KeyDown({
     param($sender, $e)
     $inText = $form.ActiveControl -is [System.Windows.Forms.TextBoxBase]
     if ($e.KeyCode -eq 'F5') { $e.Handled = $true; $e.SuppressKeyPress = $true; Update-All -Force }
     elseif ($e.Control -and $e.KeyCode -eq 'N') { $e.Handled = $true; $e.SuppressKeyPress = $true; if ($btnAdd.Enabled) { $btnAdd.PerformClick() } }
+    elseif ($e.Control -and $e.KeyCode -eq 'B') { $e.Handled = $true; $e.SuppressKeyPress = $true; Show-BookmarkManager }
+    elseif ($e.KeyCode -eq 'Enter' -and $form.ActiveControl -eq $lvBm) { $e.Handled = $true; $e.SuppressKeyPress = $true; Open-Bookmark (Get-SelectedBookmark) }
     elseif ($e.KeyCode -eq 'Enter' -and -not $inText -and $form.ActiveControl -eq $lv) { $e.Handled = $true; $e.SuppressKeyPress = $true; if ($btnConnect.Enabled) { $btnConnect.PerformClick() } }
     elseif ($e.KeyCode -eq 'Delete' -and -not $inText -and $form.ActiveControl -eq $lv) { $e.Handled = $true; $e.SuppressKeyPress = $true; if ($btnDisconnect.Enabled) { $btnDisconnect.PerformClick() } }
   })
+
+# Test hook helper: PNG of a window (OCSG_TRAY_SNAPSHOT only)
+function Save-WindowShot($ctrl, [string]$tag) {
+  $theme = if ($script:isLight) { 'light' } else { 'dark' }
+  $r = $ctrl.Bounds
+  $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
+  $gr = [System.Drawing.Graphics]::FromImage($bmp)
+  $gr.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $gr.Dispose()
+  $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('tray-{0}-{1}x-{2}.png' -f $theme, $script:uiScale, $tag)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}
+
+# Test hook: window state as JSON (works on a locked desktop where screenshots only show the lock screen)
+function Save-TrayState([string]$tag, [hashtable]$extra = @{}) {
+  $rows = { param($lvw) @($lvw.Items | ForEach-Object { ($_.SubItems | ForEach-Object { $_.Text }) -join '|' }) }
+  $menuText = { param($items) @($items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] } | ForEach-Object { $_.Text }) }
+  $bmMenu = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -like '북마크*' } | Select-Object -First 1)
+  $groups = @()
+  if ($bmMenu.Count -gt 0) {
+    foreach ($g in $bmMenu[0].DropDownItems) {
+      if ($g -is [System.Windows.Forms.ToolStripMenuItem] -and $g.HasDropDownItems) { $groups += ("{0} => {1}" -f $g.Text, ((& $menuText $g.DropDownItems) -join ' ; ')) }
+    }
+  }
+  $o = [ordered]@{
+    tag = $tag; view = $script:viewMode; scale = $script:uiScale
+    profileRows = (& $rows $lv); bookmarkRows = (& $rows $lvBm); bookmarkKeys = @($lvBm.Items | ForEach-Object { $_.ImageKey })
+    bookmarkListVisible = $lvBm.Visible; profileListVisible = $lv.Visible
+    quickConnectVisible = $btnBmOpen.Visible; quickConnectEnabled = $btnBmOpen.Enabled; manageVisible = $btnBmManage.Visible
+    menuTop = (& $menuText $menu.Items); menuBookmarkGroups = $groups
+  }
+  foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }
+  [System.IO.File]::WriteAllText((Join-Path $env:OCSG_TRAY_SNAPSHOT "state-$tag.json"), ($o | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+}
 
 $tray.Add_MouseClick({ if ($_.Button -eq 'Left') { Show-Main } })
 $tray.Add_BalloonTipClicked({ Show-Main })
@@ -1012,6 +1603,7 @@ $showTimer.Interval = 500
 $showTimer.Add_Tick({
     if ($script:showEvt.WaitOne(0)) { Show-Main }
     Complete-Report
+    try { Update-BookmarkHealth } catch { }
   })
 
 $form.Add_Shown({
@@ -1044,6 +1636,40 @@ $form.Add_Shown({
             $txtLookRes.Text = '203.0.113.45 → 일반 네트워크 · 이더넷 [회사 내부망 Corporate-Network-Segment-A] · 출발 IP 192.168.100.123 → 게이트웨이 192.168.100.1 (매우 긴 결과 텍스트 줄바꿈 확인용)'
             $form.Size = $form.MinimumSize; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 500
             & $shot 'min'
+            # Bookmark view, management dialog and editor dialog
+            $form.Size = New-Object System.Drawing.Size((S 780), (S 640)); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300
+            $rbBookmarks.Checked = $true; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 800
+            & $shot 'bookmarks'
+            Save-TrayState 'bookmarks'
+            # Scripted add + edit through the real dialogs and handlers (also proves the store is written)
+            $script:dlgHook = {
+              param($d)
+              Save-WindowShot $d 'manager'
+              $m = $script:mg
+              $before = @($m.List.Items | ForEach-Object { ($_.SubItems | ForEach-Object { $_.Text }) -join '|' })
+              $script:dlgHook = {
+                param($e2)
+                Save-WindowShot $e2 'editor'
+                $e = $script:ed
+                $e.Name.Text = 'Selftest Added'; $e.Host.Text = 'selftest.example'
+                $e.Proto.SelectedItem = 'https'
+                $e.Path.Text = '/portal'
+                $e.Tags.Text = 'a,b'
+                $dump = @{ editorProtocols = (@($e.Proto.Items) -join ','); editorVpnItems = $e.Vpn.Items.Count; editorVpnIndex = $e.Vpn.SelectedIndex
+                           editorPortAfterHttps = $e.Port.Text; editorPathEnabled = $e.Path.Enabled; editorKeyEnabled = $e.Key.Enabled
+                           editorBounds = "$($e2.Width)x$($e2.Height)"; managerBefore = ($before -join ' ; ') }
+                Save-TrayState 'editor' $dump
+                $e2.AcceptButton.PerformClick()
+              }
+              [void](Show-BookmarkEditor $null $m.Items)
+              Update-ManagerList; Update-AfterBookmarkChange
+              $added = $m.Items | Where-Object { $_.name -eq 'Selftest Added' } | Select-Object -First 1
+              $script:dlgHook = { param($e3) $script:ed.Desc.Text = 'edited by selftest'; $script:ed.Name.Text = 'Selftest Renamed'; $e3.AcceptButton.PerformClick() }
+              if ($added) { [void](Show-BookmarkEditor $added $m.Items); Update-ManagerList; Update-AfterBookmarkChange }
+              Save-TrayState 'manager' @{ managerRows = (@($m.List.Items | ForEach-Object { ($_.SubItems | ForEach-Object { $_.Text }) -join '|' }) -join ' ; ') }
+              $d.Close()
+            }
+            Show-BookmarkManager
           } catch { [System.IO.File]::AppendAllText($script:errLog, "snapshot: $($_ | Out-String)`r`n") }
           Exit-Tray
         })

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added (Tray GUI host bookmarks, [#9](https://github.com/sparklings/openconnectsg/issues/9))
+- **Bookmark view** in the main window (toggle *VPN 프로필 / 호스트 북마크*): status, name, target, kind and VPN of every bookmark, diff-updated like the profile list. VPN-connected bookmarks get an asynchronous TCP reachability check (responding / no response / checking); disconnected VPN and unregistered VPN are shown as such.
+- **Quick Connect** (double-click, `Enter`, button): runs `openconnectsg open <id> --yes` through the existing CLI job runner (single-tunnel switch is confirmed in a dialog first).
+- **Tray menu**: *Bookmarks -> [VPN profile] -> bookmark (SSH / Web / RDP)* and *Manage bookmarks...*.
+- **`Ctrl+B` bookmark manager** (add / edit / remove) with an editor dialog (protocol-aware port/path/key fields, registered-VPN drop-down). Validation and storage are the same as the CLI; `bookmarks.json` changes made elsewhere appear within one refresh tick.
+- Browser links are started through `explorer.exe`, so they open with the normal user's rights even when the tray runs elevated.
+- Tests: tray helper unit tests, and a real-window scripted run (view, menu hierarchy, editor behaviour, add + edit written to a fixture store; state is dumped as JSON so it also works on a locked desktop).
+
+---
+
 ## [1.1.0] - 2026-12-08
 
 ### Added (Host bookmarks, [#6](https://github.com/sparklings/openconnectsg/issues/6) / [#7](https://github.com/sparklings/openconnectsg/issues/7) / [#8](https://github.com/sparklings/openconnectsg/issues/8))

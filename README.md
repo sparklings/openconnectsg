@@ -69,6 +69,7 @@ openconnectsg tray
 ```
 > 프로필 간편 전환, 창 닫기 시 트레이 최소화, 아이콘 색상별 상태 표시(초록/노랑/회색).
 > 현재 연결의 물리 네트워크 경로, VPN IP/DNS, Full/Split Tunnel 여부 및 서브넷 계층도 확인과 특정 주소 라우팅 조회를 지원합니다.
+> **호스트 북마크**: 목록 위 *호스트 북마크* 탭에서 더블클릭/`Enter`/**Quick Connect** 로 필요 시 VPN 연결 후 SSH·웹·RDP를 바로 실행하고, 트레이 우클릭 메뉴 **북마크 → [VPN 프로필] → 항목** 으로도 실행합니다. `Ctrl+B` 로 북마크 추가/수정/삭제 창을 엽니다.
 
 ### 4) Routine VPN Operations
 ```powershell

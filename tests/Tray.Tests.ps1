@@ -11,6 +11,10 @@ foreach ($fn in 'Get-StateText', 'Read-SharedText', 'Get-ListRowValues', 'Test-L
   . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:tray -Name $fn)))
 }
 $script:trayText = Get-Content -Raw $script:tray
+. (Join-Path $script:root 'src\openconnectsg-bookmarks.ps1')
+foreach ($fn in 'Get-BookmarkKindText', 'Get-BookmarkHealth', 'Get-BookmarkRowValues', 'Get-BookmarkGroups', 'New-BookmarkFromFields') {
+  . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:tray -Name $fn)))
+}
 
 Describe 'Tray helpers: Get-OverallState' {
   It 'Connected wins over everything' {
@@ -65,6 +69,71 @@ Describe 'Tray helpers: list rows and theme' {
   }
 }
 
+Describe 'Tray helpers: host bookmarks (FR-04)' {
+  $profs = @(
+    [pscustomobject]@{ Name = 'seoul-dc'; Alias = 'Seoul DC'; Display = 'Seoul DC'; State = 'Connected' },
+    [pscustomobject]@{ Name = 'corp-vpn'; Alias = ''; Display = 'me@corp.example'; State = 'Disconnected' })
+  $ssh = ConvertTo-BookmarkRecord @{ id = 'bm-a'; name = 'Prod Web 01'; host = '10.0.0.5'; protocol = 'ssh'; vpnProfile = 'seoul-dc'; port = 22 }
+  $web = ConvertTo-BookmarkRecord @{ id = 'bm-b'; name = 'Confluence'; host = 'wiki.corp'; protocol = 'https'; vpnProfile = 'corp-vpn'; port = 443 }
+  $orphan = ConvertTo-BookmarkRecord @{ id = 'bm-c'; name = 'Old'; host = 'h'; protocol = 'rdp'; vpnProfile = 'gone'; port = 3389 }
+
+  It 'Get-BookmarkKindText maps protocols to SSH / Web / RDP' {
+    Get-BookmarkKindText $ssh | Should Be 'SSH'
+    Get-BookmarkKindText $web | Should Be 'Web'
+    Get-BookmarkKindText $orphan | Should Be 'RDP'
+  }
+
+  It 'Get-BookmarkHealth: unregistered VPN, VPN down, checking, up and down' {
+    (Get-BookmarkHealth $orphan $null $null).Key | Should Be 'Error'
+    (Get-BookmarkHealth $web $profs[1] $null).Key | Should Be 'Disconnected'
+    (Get-BookmarkHealth $web ([pscustomobject]@{ State = 'Connecting' }) $null).Key | Should Be 'Connecting'
+    (Get-BookmarkHealth $ssh $profs[0] $null).Text | Should Be '확인 중…'
+    (Get-BookmarkHealth $ssh $profs[0] @{ Up = $true }).Key | Should Be 'Connected'
+    (Get-BookmarkHealth $ssh $profs[0] @{ Up = $false }).Key | Should Be 'Error'
+  }
+
+  It 'Get-BookmarkRowValues returns the five column texts' {
+    $v = @(Get-BookmarkRowValues $ssh @{ Text = '응답' } 'Seoul DC')
+    $v.Count | Should Be 5
+    $v[1] | Should Be 'Prod Web 01'
+    $v[2] | Should Be '10.0.0.5:22'
+    $v[3] | Should Be 'SSH'
+    $v[4] | Should Be 'Seoul DC'
+  }
+
+  It 'Get-BookmarkGroups groups by VPN profile, sorted by label, unregistered ones last-resort labelled' {
+    $g = @(Get-BookmarkGroups @($ssh, $web, $orphan) $profs)
+    $g.Count | Should Be 3
+    ($g | ForEach-Object { $_.Label }) -join ',' | Should Be 'gone (미등록),me@corp.example,Seoul DC'
+    @($g | Where-Object { $_.Label -eq 'Seoul DC' })[0].Items[0].name | Should Be 'Prod Web 01'
+    @($g | Where-Object { $_.Label -like 'gone*' })[0].Profile | Should BeNullOrEmpty
+  }
+
+  It 'New-BookmarkFromFields builds a completed record (id, default port, resolved VPN alias)' {
+    $r = New-BookmarkFromFields $null @{ name = 'New One'; host = 'h.example'; protocol = 'https'; port = ''; vpn = 'seoul-dc'; user = ''; path = '/x'; sshKey = ''; description = ''; tags = 'a, b'; connectTimeout = '20'; autoConnect = $false } $profs @($ssh)
+    $r.id | Should Be 'bm-new-one'
+    $r.port | Should Be 443
+    $r.connectTimeout | Should Be 20
+    $r.autoConnect | Should Be $false
+    (@($r.tags) -join ',') | Should Be 'a,b'
+    @(Test-BookmarkRecord $r @('seoul-dc', 'Seoul DC')).Count | Should Be 0
+  }
+
+  It 'New-BookmarkFromFields on edit keeps id/createdAt and allows clearing optional fields' {
+    $base = ConvertTo-BookmarkRecord @{ id = 'bm-a'; name = 'Prod Web 01'; host = '10.0.0.5'; protocol = 'ssh'; vpnProfile = 'seoul-dc'; port = 22; user = 'ubuntu'; createdAt = '2026-01-01T00:00:00Z' }
+    $r = New-BookmarkFromFields $base @{ name = 'Prod Web 01'; host = '10.0.0.6'; protocol = 'ssh'; port = '22'; vpn = 'seoul-dc'; user = ''; path = ''; sshKey = ''; description = ''; tags = ''; connectTimeout = '30'; autoConnect = $true } $profs @($base)
+    $r.id | Should Be 'bm-a'
+    $r.createdAt | Should Be '2026-01-01T00:00:00Z'
+    $r.host | Should Be '10.0.0.6'
+    $r.user | Should BeNullOrEmpty
+  }
+
+  It 'New-BookmarkFromFields rejects what the CLI rejects (validation is shared)' {
+    $r = New-BookmarkFromFields $null @{ name = 'Bad'; host = 'a;calc'; protocol = 'ssh'; port = '22'; vpn = 'seoul-dc' } $profs @()
+    @(Test-BookmarkRecord $r @('seoul-dc')).Count | Should BeGreaterThan 0
+  }
+}
+
 Describe 'Tray helpers: Read-SharedText (file lock tolerance)' {
   $f = Join-Path ([System.IO.Path]::GetTempPath()) ('ocs-shared-' + [guid]::NewGuid().ToString('N') + '.txt')
 
@@ -104,12 +173,25 @@ Describe 'Tray design rules (FR-06 ~ FR-09)' {
   It 'follows the Windows light/dark theme setting' {
     $script:trayText | Should Match 'AppsUseLightTheme'
   }
-  It 'binds F5, Enter, Delete and Ctrl+N (Ctrl+B belongs to the bookmark issue)' {
+  It 'binds F5, Enter, Delete, Ctrl+N and Ctrl+B (bookmark manager)' {
     $script:trayText | Should Match "'F5'"
     $script:trayText | Should Match "'Enter'"
     $script:trayText | Should Match "'Delete'"
     $script:trayText | Should Match "KeyCode -eq 'N'"
-    $script:trayText | Should Not Match "KeyCode -eq 'B'"
+    $script:trayText | Should Match "KeyCode -eq 'B'"
+    $script:trayText | Should Match 'Show-BookmarkManager'
+  }
+  It 'integrates bookmarks: module is dot-sourced, view toggle, tray submenu and Quick Connect through the CLI launcher' {
+    $script:trayText | Should Match "openconnectsg-bookmarks\.ps1"
+    $script:trayText | Should Match 'New-ViewToggle'
+    $script:trayText | Should Match 'Add-BookmarkMenu'
+    $script:trayText | Should Match "'--yes'"
+    $script:trayText | Should Match "'open', .bm\.id"
+  }
+  It 'never writes secrets or passwords for bookmarks (no password fields in the editor)' {
+    $m = [regex]::Match($script:trayText, 'function Show-BookmarkEditor.*?function Update-ManagerList', 'Singleline')
+    $m.Success | Should Be $true
+    $m.Value | Should Not Match '(?i)password|passphrase|secret|token'
   }
   It 'no longer draws the state icons with a 32x32 GDI+ bitmap as the primary source' {
     $script:trayText | Should Match 'ocsg-\{0\}\.ico'
@@ -155,20 +237,25 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
     $fx = Join-Path $tmp 'profiles\openconnect_t_vpn1'; $snap = Join-Path $tmp 'snap'
     New-Item -ItemType Directory -Force $fx, $snap | Out-Null
     Set-Content (Join-Path $fx 'openconnect.conf') @('server=https://vpn1.example.com', 'protocol=anyconnect', 'user=t') -Encoding UTF8
+    $store = Join-Path $tmp 'bookmarks.json'
+    $seed = '[{"id":"bm-web01","name":"Prod Web 01","host":"10.20.1.15","port":22,"protocol":"ssh","vpnProfile":"openconnect_t_vpn1","user":"ubuntu","autoConnect":true,"connectTimeout":30,"createdAt":"2026-12-08T00:00:00Z"},{"id":"bm-wiki","name":"Confluence","host":"wiki.internal.corp","port":443,"protocol":"https","path":"/dashboard.action","vpnProfile":"openconnect_t_vpn1","autoConnect":true,"connectTimeout":30,"createdAt":"2026-12-08T00:00:00Z"},{"id":"bm-orphan","name":"Orphan RDP","host":"10.9.9.9","port":3389,"protocol":"rdp","vpnProfile":"gone-vpn","autoConnect":false,"connectTimeout":30,"createdAt":"2026-12-08T00:00:00Z"}]'
+    [System.IO.File]::WriteAllText($store, $seed, (New-Object System.Text.UTF8Encoding($false)))
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
     $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$script:tray`""
     $psi.UseShellExecute = $false
     foreach ($kv in @{ OCSG_TRAY_NOELEVATE = '1'; OCSG_TRAY_ROOT = (Join-Path $tmp 'profiles'); OCSG_TRAY_SNAPSHOT = $snap
                        OCSG_TRAY_THEME = $theme; OCSG_TRAY_INSTANCE = ('_t' + [guid]::NewGuid().ToString('N').Substring(0, 6))
-                       OCSG_TRAY_SCALE = $scale; TEMP = $tmp; TMP = $tmp }.GetEnumerator()) {
+                       OCSG_TRAY_SCALE = $scale; TEMP = $tmp; TMP = $tmp; OCSG_BOOKMARKS_FILE = $store }.GetEnumerator()) {
       if ($kv.Value) { $psi.EnvironmentVariables[$kv.Key] = [string]$kv.Value }
     }
     $p = [System.Diagnostics.Process]::Start($psi)
     $done = $p.WaitForExit(60000)
     if (-not $done) { $p.Kill() }
     $errLog = Join-Path $tmp 'openconnectsg-tray-error.log'
-    return [pscustomobject]@{ Done = $done; Exit = $p.ExitCode; Shots = @(Get-ChildItem $snap -Filter *.png -ErrorAction SilentlyContinue); ErrLog = $(if (Test-Path $errLog) { Get-Content -Raw $errLog } else { '' }); Dir = $tmp }
+    $state = @{}
+    foreach ($sf in @(Get-ChildItem $snap -Filter 'state-*.json' -ErrorAction SilentlyContinue)) { $state[$sf.BaseName -replace '^state-', ''] = (Get-Content -Raw -Encoding UTF8 $sf.FullName | ConvertFrom-Json) }
+    return [pscustomobject]@{ Done = $done; Exit = $p.ExitCode; State = $state; Store = @(Get-Bookmarks -File $store); Shots = @(Get-ChildItem $snap -Filter *.png -ErrorAction SilentlyContinue); ErrLog = $(if (Test-Path $errLog) { Get-Content -Raw $errLog } else { '' }); Dir = $tmp }
   }
 
   foreach ($case in @(@('light', ''), @('dark', ''), @('light', '2'))) {
@@ -181,8 +268,38 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         $r.Done | Should Be $true
         $r.Exit | Should Be 0
         $r.ErrLog | Should BeNullOrEmpty
-        @($r.Shots).Count | Should Be 2                      # normal + minimum-size screenshots
+        @($r.Shots).Count | Should Be 5                      # normal, minimum size, bookmarks, manager, editor
         ($r.Shots | Where-Object { $_.Length -lt 5000 }).Count | Should Be 0
+        # Bookmark view (state dump works even when the desktop is locked and screenshots show the lock screen)
+        $b = $r.State['bookmarks']
+        $b.view | Should Be 'bookmarks'
+        $b.bookmarkListVisible | Should Be $true
+        $b.profileListVisible | Should Be $false
+        $b.quickConnectVisible | Should Be $true
+        @($b.bookmarkRows).Count | Should Be 3
+        $b.bookmarkRows[0] | Should Match '^VPN 꺼짐\|Prod Web 01\|10\.20\.1\.15:22\|SSH\|'
+        $b.bookmarkRows[2] | Should Match '^VPN 미등록\|Orphan RDP'
+        ($b.bookmarkKeys -join ',') | Should Be 'Disconnected,Disconnected,Error'
+        (@($b.menuTop) -join '|') | Should Match '북마크 \(Bookmarks\)'
+        (@($b.menuBookmarkGroups) -join '|') | Should Match 'Prod Web 01  \(SSH\) ; Confluence  \(Web\)'
+        (@($b.menuBookmarkGroups) -join '|') | Should Match 'gone-vpn \(미등록\) =>'
+        # Editor: protocol change sets the default port and enables the matching fields
+        $e = $r.State['editor']
+        $e.editorProtocols | Should Be 'ssh,http,https,rdp'
+        $e.editorPortAfterHttps | Should Be '443'
+        $e.editorPathEnabled | Should Be $true
+        $e.editorKeyEnabled | Should Be $false
+        $e.editorVpnItems | Should Be 1
+        # Scripted add + edit through the real dialogs reached bookmarks.json
+        $added = @($r.Store | Where-Object { $_.name -eq 'Selftest Renamed' })
+        $added.Count | Should Be 1
+        $added[0].id | Should Be 'bm-selftest-added'
+        $added[0].protocol | Should Be 'https'
+        $added[0].port | Should Be 443
+        $added[0].path | Should Be '/portal'
+        $added[0].description | Should Be 'edited by selftest'
+        (@($added[0].tags) -join ',') | Should Be 'a,b'
+        @($r.Store).Count | Should Be 4
       } finally { Remove-Item $r.Dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
   }
