@@ -1,0 +1,35 @@
+# OpenConnectSg Tests
+
+Pester 테스트 모음입니다. CI에서는 실행하지 않으며 **로컬에서 수동 실행**합니다. (이슈 [#21](https://github.com/sparklings/openconnectsg/issues/21))
+
+## 실행
+
+Windows PowerShell 5.1에는 Pester 3.4가 내장되어 있어 별도 설치 없이 실행됩니다.
+
+```powershell
+# 저장소 루트에서
+Invoke-Pester -Path .\tests
+```
+
+특정 파일만 실행하려면:
+
+```powershell
+Invoke-Pester -Path .\tests\CompareVersionString.Tests.ps1
+```
+
+## 구성
+
+| 파일 | 내용 |
+|---|---|
+| `Conventions.Tests.ps1` | `.ps1` UTF-8 BOM·CRLF, 구문 오류, 소문자 파일명, 동적 스크립트 금지, DPAPI 사용 |
+| `Version.Tests.ps1` | `$script:Version` ↔ `CHANGELOG.md` 최신 항목 ↔ `README.md` 배지 일관성 |
+| `CompareVersionString.Tests.ps1` | 업그레이드 버전 비교 함수 단위 테스트 |
+| `EventIds.Tests.ps1` | EventID 분류 규칙(1000~5001)과 로깅 정책 |
+| `helpers/OcsTestHelper.ps1` | 공용 헬퍼 (AST로 함수 정의만 추출) |
+
+## 작성 규칙
+
+- 제품 스크립트(`src\`, `install\`)는 로드 시 명령 디스패처를 실행하므로 **dot-source 하지 않습니다.** `Get-OcsFunctionText`로 함수 정의만 추출해 사용합니다.
+- 테스트 `.ps1`도 프로젝트 규칙에 따라 **UTF-8 BOM + CRLF**로 저장합니다(`Conventions.Tests.ps1`이 검사).
+- Pester 3.4 문법(`Should Be`, `Should Match`)을 사용합니다.
+- 테스트는 관리자 권한, 네트워크, 이벤트 로그 쓰기를 필요로 하지 않아야 합니다.
