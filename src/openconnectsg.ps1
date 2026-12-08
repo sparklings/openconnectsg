@@ -1147,6 +1147,8 @@ function Do-Upgrade {
     Copy-Item $srcPs1 $binDir -Force
     if (Test-Path $srcCmd)     { Copy-Item $srcCmd $binDir -Force }
     if (Test-Path $initPs1)    { Copy-Item $initPs1 $binDir -Force }
+    $bookmarksPs1 = Join-Path $srcBin 'openconnectsg-bookmarks.ps1'
+    if (Test-Path $bookmarksPs1) { Copy-Item $bookmarksPs1 $binDir -Force }   # host bookmarks module
     if (Test-Path $installPs1) { Copy-Item $installPs1 $binDir -Force }
     $trayPs1 = Join-Path $srcBin 'openconnectsg-tray.ps1'
     if (Test-Path $trayPs1)    { Copy-Item $trayPs1 $binDir -Force }
@@ -1536,6 +1538,11 @@ Identifier:
 '@
   Write-Host $usage
 }
+
+# --- Host bookmarks module (functions only) ---
+$bookmarksLib = Join-Path $PSScriptRoot 'openconnectsg-bookmarks.ps1'
+if (-not (Test-Path $bookmarksLib)) { $bookmarksLib = Join-Path $binDir 'openconnectsg-bookmarks.ps1' }
+if (Test-Path $bookmarksLib) { . $bookmarksLib }
 
 # --- Entry point dispatch ---
 $action = if ($args.Count -ge 1) { [string]$args[0] } else { 'list' }

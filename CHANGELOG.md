@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added (Host bookmarks, v1.1.0)
+- **Data layer ([#6](https://github.com/sparklings/openconnectsg/issues/6))**: new module `openconnectsg-bookmarks.ps1` (functions only; also deployed by the installer and `upgrade`). `bookmarks.json` is resolved as `--file` > `OCSG_BOOKMARKS_FILE` > `%LOCALAPPDATA%\OpenConnectSg` > `%ProgramData%\OpenConnectSg` > `%ProgramFiles%\OpenConnectSg`; reads use the first existing file, writes always go to the user store (copy-on-write) and are atomic UTF-8 without BOM.
+- Strict validation: required `name`/`host`/`protocol`/`vpnProfile`, protocols `ssh|http|https|rdp`, port 1-65535 (protocol default 22/80/443/3389), the mapped VPN must be a registered profile name or alias, whitelisted fields only, secret-like keys (`password`, `token`, ...) are refused, host/user/path/sshKey character whitelists block command injection, duplicate id/name detection.
+
+---
+
 ## [1.0.6] - 2026-12-08
 
 ### Changed (Tray GUI modernization, [#10](https://github.com/sparklings/openconnectsg/issues/10))

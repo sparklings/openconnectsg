@@ -116,6 +116,8 @@ New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
 Copy-Item (Join-Path $srcBin 'openconnectsg.ps1')     $BinDir -Force
 Copy-Item (Join-Path $srcBin 'openconnectsg.cmd')     $BinDir -Force
 Copy-Item $initSrc                                     $BinDir -Force
+$bmSrc = Join-Path $srcBin 'openconnectsg-bookmarks.ps1'
+if (Test-Path $bmSrc) { Copy-Item $bmSrc $BinDir -Force }   # host bookmarks module
 
 $installerSrc = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot) -and (Test-Path (Join-Path $PSScriptRoot 'install-openconnectsg.ps1'))) {
   Join-Path $PSScriptRoot 'install-openconnectsg.ps1'
