@@ -214,15 +214,17 @@ if (Test-Path $ocPath) {
 }
 
 Write-Host ""
-Write-Host "   ____                   ______                            __  _____      " -ForegroundColor Cyan
-Write-Host "  / __ \____  ___  ____  / ____/___  ____  ____  ___  _____/ /_/ ___/____ _" -ForegroundColor Cyan
-Write-Host " / / / / __ \/ _ \/ __ \/ /   / __ \/ __ \/ __ \/ _ \/ ___/ __/\__ \/ __ `/" -ForegroundColor Cyan
-Write-Host "/ /_/ / /_/ /  __/ / / / /___/ /_/ / / / / / / /  __/ /__/ /_ ___/ / /_/ / " -ForegroundColor Cyan
-Write-Host "\____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  " -ForegroundColor Cyan
-Write-Host "    /_/                                                           /____/   " -ForegroundColor Cyan
-Write-Host " ==============================================================================" -ForegroundColor DarkGray
-Write-Host "  OpenConnectSg :: Windows Background Daemon & DPAPI Automation Wrapper (v$ver)" -ForegroundColor White
-Write-Host " ==============================================================================" -ForegroundColor DarkGray
+Write-Host '   ____                   ______                            __  _____      ' -ForegroundColor Cyan
+Write-Host '  / __ \____  ___  ____  / ____/___  ____  ____  ___  _____/ /_/ ___/____ _' -ForegroundColor Cyan
+Write-Host ' / / / / __ \/ _ \/ __ \/ /   / __ \/ __ \/ __ \/ _ \/ ___/ __/\__ \/ __ `/' -ForegroundColor Cyan
+Write-Host '/ /_/ / /_/ /  __/ / / / /___/ /_/ / / / / / / /  __/ /__/ /_ ___/ / /_/ / ' -ForegroundColor Cyan
+Write-Host '\____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  ' -ForegroundColor Cyan
+Write-Host '    /_/                                                           /____/   ' -ForegroundColor Cyan
+$bannerTitle = "  OpenConnectSg :: Windows Background Daemon & DPAPI Automation Wrapper (v$ver)"
+$bannerRule = ' ' + ('=' * [Math]::Max(78, $bannerTitle.Length))
+Write-Host $bannerRule -ForegroundColor DarkGray
+Write-Host $bannerTitle -ForegroundColor White
+Write-Host $bannerRule -ForegroundColor DarkGray
 Write-Host "  [DEPLOY]   Target   : $BinDir" -ForegroundColor DarkCyan
 Write-Host "  [SYSTEM]   PATH     : Successfully registered (Machine Scope)" -ForegroundColor DarkCyan
 Write-Host "  [PACKAGES] Required : OpenConnect CLI $detectedOc, NSSM $detectedNssm" -ForegroundColor DarkCyan

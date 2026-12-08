@@ -6,6 +6,8 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:srcPath = Join-Path (Get-OcsRepoRoot) 'src\openconnectsg.ps1'
 . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:srcPath -Name 'Get-ConnectArgs')))
 . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:srcPath -Name 'Resolve-Profile')))
+. ([scriptblock]::Create((Get-OcsFunctionText -Path $script:srcPath -Name 'Format-WrappedText')))
+. ([scriptblock]::Create((Get-OcsFunctionText -Path $script:srcPath -Name 'Format-UsageRow')))
 
 Describe 'Get-ConnectArgs' {
   It 'returns the profile token and Debug=false by default' {
@@ -83,5 +85,53 @@ Describe 'Resolve-Profile' {
 
   It 'treats wildcard characters in the token literally' {
     { Resolve-Profile $profiles '*' } | Should Throw 'No matching profile'
+  }
+}
+
+Describe 'Format-WrappedText' {
+  It 'keeps short text on one line with the first indent' {
+    @(Format-WrappedText -Text 'a b c' -Width 20 -FirstIndent '  ') | Should Be @('  a b c')
+  }
+  It 'wraps at word boundaries and uses the next indent' {
+    $l = @(Format-WrappedText -Text 'aaa bbb ccc ddd' -Width 9 -FirstIndent '' -NextIndent '  ')
+    ($l -join '|') | Should Be 'aaa bbb|  ccc ddd'
+  }
+  It 'never cuts a word that is longer than the width' {
+    $l = @(Format-WrappedText -Text 'x supercalifragilistic y' -Width 8)
+    $l[1] | Should Be 'supercalifragilistic'
+    ($l -join ' ') | Should Be 'x supercalifragilistic y'
+  }
+}
+
+Describe 'Format-UsageRow (command / description columns)' {
+  It 'puts a short command and its description on one line, description from column 42' {
+    $l = @(Format-UsageRow -Command 'openconnectsg list' -Description 'List all profiles' -DescCol 42 -Width 120)
+    $l.Count | Should Be 1
+    $l[0].IndexOf('List all profiles') | Should Be 42
+  }
+  It 'moves the description to the next line when the command reaches the description column' {
+    $cmd = 'openconnectsg connect [<profile>] [--debug]'     # 44 characters + indent: overlaps column 42
+    $l = @(Format-UsageRow -Command $cmd -Description 'Connect to profile' -DescCol 42 -Width 120)
+    $l.Count | Should Be 2
+    $l[0] | Should Be ('  ' + $cmd)
+    $l[1] | Should Be ((' ' * 42) + 'Connect to profile')
+  }
+  It 'treats a command that ends right at the gap as too long (keeps at least two spaces)' {
+    $cmd = 'x' * 39                                           # '  ' + 39 = 41 characters > 40
+    @(Format-UsageRow -Command $cmd -Description 'd' -DescCol 42 -Width 120).Count | Should Be 2
+    $cmd = 'x' * 38                                           # 40 characters: fits
+    @(Format-UsageRow -Command $cmd -Description 'd' -DescCol 42 -Width 120).Count | Should Be 1
+  }
+  It 'wraps a long description and keeps continuation lines aligned to the description column' {
+    $l = @(Format-UsageRow -Command 'openconnectsg list' -Description ('word ' * 30).Trim() -DescCol 42 -Width 70)
+    $l.Count | Should BeGreaterThan 1
+    foreach ($x in $l) { $x.Length | Should Not BeGreaterThan 70 }
+    foreach ($x in ($l | Select-Object -Skip 1)) { $x.Substring(0, 42).Trim() | Should BeNullOrEmpty }
+  }
+  It 'wraps an over-wide command itself (continuation indent) and then lists the description' {
+    $cmd = 'openconnectsg logs [<profile>] [--tail n] [--level error|warn] [--gui] [--raw]'
+    $l = @(Format-UsageRow -Command $cmd -Description 'Show logs' -DescCol 42 -Width 60)
+    foreach ($x in $l) { $x.Length | Should Not BeGreaterThan 60 }
+    $l[-1].Trim() | Should Be 'Show logs'
   }
 }

@@ -52,6 +52,33 @@ Describe 'CLI integration (child process)' {
     foreach ($c in 'connect', 'disconnect', 'status', 'upgrade', 'logs') { $r.Output | Should Match $c }
   }
 
+  It 'help: no line is wider than 120 columns and long commands put their description on the next line' {
+    $r = Invoke-OcsCli @('help')
+    $lines = @($r.Output -split "`r?`n")
+    foreach ($l in $lines) { $l.Length | Should Not BeGreaterThan 120 }
+    $i = [array]::IndexOf(@($lines | ForEach-Object { $_.TrimEnd() }), '  openconnectsg connect [<profile>] [--debug]')
+    $i | Should Not Be -1
+    $lines[$i + 1].TrimStart() | Should Match '^Connect to profile'
+    $lines[$i + 1].Length - $lines[$i + 1].TrimStart().Length | Should Be 42
+  }
+
+  It 'banner: the title line is never wider than the = rules (no sticking-out characters)' {
+    foreach ($c in @('banner', 'help', 'version')) {
+      $r = Invoke-OcsCli @($c)
+      $lines = @($r.Output -split "`r?`n")
+      $rules = @($lines | Where-Object { $_ -match '^ =+$' })
+      $rules.Count | Should BeGreaterThan 1
+      $title = @($lines | Where-Object { $_ -match '^  OpenConnectSg :: ' } | Select-Object -First 1)
+      $title.Count | Should Be 1
+      $title[0].Length | Should Not BeGreaterThan $rules[0].Length
+      $rules[0].Length | Should Be $rules[1].Length
+    }
+  }
+
+  It 'banner: the logo keeps its backtick' {
+    (Invoke-OcsCli @('banner')).Output | Should Match '/ __ `/'
+  }
+
   It 'an unknown command exits with code 2 and shows usage' {
     $r = Invoke-OcsCli @('definitely-not-a-command')
     $r.ExitCode | Should Be 2

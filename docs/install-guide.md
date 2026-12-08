@@ -123,9 +123,9 @@ powershell -ExecutionPolicy Bypass -File .\install\install-openconnectsg.ps1 -Sk
 / /_/ / /_/ /  __/ / / / /___/ /_/ / / / / / / /  __/ /__/ /_ ___/ / /_/ / 
 \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
     /_/                                                           /____/   
- ==============================================================================
+ ================================================================================
   OpenConnectSg :: Windows Background Daemon & DPAPI Automation Wrapper (v1.2.0)
- ==============================================================================
+ ================================================================================
   [DEPLOY]   Target   : C:\Program Files\OpenConnect\bin
   [SYSTEM]   PATH     : Successfully registered (Machine Scope)
   [PACKAGES] Required : OpenConnect CLI v9.21, NSSM v2.24
@@ -146,7 +146,7 @@ powershell -ExecutionPolicy Bypass -File .\install\install-openconnectsg.ps1 -Sk
      openconnectsg status
 
   For all subcommands and syntax: openconnectsg help
- ==============================================================================
+ ================================================================================
 ```
 
 ### 5.2. Command Activation (Important)
