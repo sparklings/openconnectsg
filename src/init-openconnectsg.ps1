@@ -1,7 +1,7 @@
 ﻿#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-  openconnectsg profile setup wizard (invoked by 'openconnectsg setup', v1.2.1)
+  openconnectsg profile setup wizard (invoked by 'openconnectsg setup', v1.2.2)
 .DESCRIPTION
   Interactive wizard that prompts for remote VPN host, port, credentials,
   verifies binary dependencies with cryptographic checksums, encrypts credentials via DPAPI,
@@ -145,7 +145,7 @@ Write-Host " / / / / __ \/ _ \/ __ \/ /   / __ \/ __ \/ __ \/ _ \/ ___/ __/\__ \
 Write-Host "/ /_/ / /_/ /  __/ / / / /___/ /_/ / / / / / / /  __/ /__/ /_ ___/ / /_/ / " -ForegroundColor Cyan
 Write-Host "\____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  " -ForegroundColor Cyan
 Write-Host "    /_/                                                           /____/   " -ForegroundColor Cyan
-$version = '1.2.1'
+$version = '1.2.2'
 if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
   $mainPs1 = Join-Path $PSScriptRoot 'openconnectsg.ps1'
   if (Test-Path $mainPs1) {
