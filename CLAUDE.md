@@ -45,10 +45,28 @@
 버전은 [Semantic Versioning](https://semver.org/lang/ko/), 변경 이력은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) 형식입니다.
 
 1. `develop`에서 버전 번호와 `CHANGELOG.md`, 관련 문서(`README.md` 등)를 갱신하고 검증합니다.
-2. `develop` → `main`은 **squash 병합**으로 반영합니다. 병합 커밋 메시지는 해당 릴리스의 변경 요약으로 작성합니다.
+2. `develop` → `main`은 **squash 병합**으로 반영하며, **PR 없이 로컬 명령으로 수행**합니다. 병합 커밋 메시지는 해당 릴리스의 변경 요약으로 작성합니다.
 3. `main`의 병합 커밋에 `v<MAJOR>.<MINOR>.<PATCH>` 형식 태그(예: `v1.0.5`)를 붙이고 릴리스를 생성합니다.
 4. **squash 병합 후 `develop`을 동기화합니다.** squash는 원본 커밋을 `main`에 가져오지 않으므로, `main`을 `develop`에 병합(`git merge main`)해 두 브랜치의 기준점을 맞춥니다. 강제 푸시(`--force`)는 하지 않습니다.
 5. 릴리스에 포함된 이슈가 열려 있으면 종료 사유를 확인해 정리합니다.
+
+### 로컬 명령 절차
+
+```bash
+git fetch origin
+git checkout develop && git pull            # develop 최신화 확인
+git checkout main && git pull
+git merge --squash develop                  # develop 변경을 하나로 스테이징
+git commit -m "release: vX.Y.Z — <변경 요약>"
+git tag vX.Y.Z
+git push origin main vX.Y.Z                 # main 과 태그 push
+git checkout develop
+git merge main                              # squash 후 기준점 동기화 (병합 커밋 생성)
+git push origin develop
+```
+
+- `git merge --squash`는 커밋을 만들지 않으므로 직접 `git commit` 합니다. 충돌이 나면 중단하고 보고합니다.
+- 태그 형식은 `v1.0.5`처럼 `v` + SemVer 입니다.
 
 ## 5. 에이전트 작업 원칙
 
