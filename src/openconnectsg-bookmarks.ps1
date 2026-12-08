@@ -745,8 +745,9 @@ function Invoke-BookmarkVpnConnect {
 
 function Start-BookmarkClient {
   param($Plan)
-  if ($Plan.Kind -eq 'url') { Start-Process $Plan.Url }
-  else { Start-Process -FilePath $Plan.FilePath -ArgumentList $Plan.ArgumentString }
+  # URLs go through explorer.exe so the browser starts with the normal user's rights even when this process is elevated (tray).
+  if ($Plan.Kind -eq 'url') { Start-Process -FilePath 'explorer.exe' -ArgumentList $Plan.Url }
+  else { Start-Process -FilePath $Plan.FilePath -ArgumentList $Plan.ArgumentString -WindowStyle Normal }
 }
 
 function Get-BookmarkOpenDeps {

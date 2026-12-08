@@ -99,7 +99,7 @@ nssm install $serviceName "powershell.exe" `
 ```
 C:\Program Files\OpenConnect\
 ├── bin\                                  # 바이너리 및 실행 스크립트
-│   ├── openconnectsg.ps1                # 메인 CLI 디스패처 및 데몬 러너 (v1.1.0)
+│   ├── openconnectsg.ps1                # 메인 CLI 디스패처 및 데몬 러너 (v1.2.0)
 │   ├── openconnectsg-bookmarks.ps1      # 호스트 북마크 모듈 (데이터 레이어, CLI, 실행 엔진; bookmarks.json 은 별도 위치)
 │   ├── openconnectsg-tray.ps1           # WinForms 시스템 트레이 GUI 및 라우트 뷰어
 │   ├── icons\                           # 트레이/창 상태 아이콘 (ocsg-<state>.ico, 멀티 해상도)

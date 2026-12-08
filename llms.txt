@@ -39,7 +39,7 @@
 - `openconnectsg setup` / `openconnectsg add`: Interactive wizard to register a new VPN profile and start its service.
 - `openconnectsg connect <profile> [--debug]` / `openconnectsg up <profile>`: Connect to profile (stops competing tunnels); `--debug` streams raw openconnect output to the console without writing files.
 - `openconnectsg disconnect [<profile|all>]` / `openconnectsg down`: Disconnect specific or all active tunnels.
-- `openconnectsg tray` / `openconnectsg gui`: Open WinForms notification-area tray GUI with real-time route inspector.
+- `openconnectsg tray` / `openconnectsg gui`: Open WinForms notification-area tray GUI with real-time route inspector, host bookmark list (Quick Connect, tray submenu Bookmarks -> profile -> host, Ctrl+B manager).
 - `openconnectsg bookmark <list|add|edit|remove|show>` / `openconnectsg bm`: Manage host bookmarks (SSH/HTTP(S)/RDP targets mapped to a VPN profile; no secrets stored).
 - `openconnectsg open <bookmark> [--no-connect] [--dry-run]`: Connect the mapped VPN if needed, then start ssh/wt.exe, the browser or mstsc.exe.
 - `openconnectsg alias <profile> <alias_name>`: Assign friendly shortcut alias to a profile.

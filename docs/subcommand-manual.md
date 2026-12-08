@@ -259,6 +259,12 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   - **대역 계층도(Route Hierarchy View)**: 사설 및 공인 CIDR 대역을 트리 형태로 그룹화하여 시각화
   - **주소 경로 조회기(Route Resolver)**: 특정 IP 또는 도메인이 VPN 터널 또는 로컬 물리망 중 어디로 라우팅되는지 실시간 조회
   - **로그온 시 자동 실행**: 작업 스케줄러(`RunLevel=Highest`)를 통해 부팅 시 UAC 팝업 없이 트레이 무인 자동 기동 지원
+  - **호스트 북마크 연동** ([3.15](#315-bookmark--bm--open-host-bookmarks) 참조):
+    - 메인 창 목록 위의 **VPN 프로필 / 호스트 북마크** 토글로 북마크 목록(상태·이름·대상·종류·VPN)을 표시합니다. 상태는 VPN이 연결된 북마크에 한해 대상 `host:port` TCP 응답 여부(`응답` / `응답 없음` / `확인 중…`)를 비동기로 점검하며, VPN이 꺼져 있으면 `VPN 꺼짐`, 매핑된 프로필이 없으면 `VPN 미등록` 으로 표시합니다.
+    - **Quick Connect**(더블클릭, `Enter`)는 CLI `openconnectsg open <id> --yes` 와 같은 엔진을 호출합니다: 터널 확인 → 필요 시 자동 연결 → 도달성 점검 → SSH(`wt.exe`/`ssh.exe`)·브라우저·`mstsc.exe` 실행. 다른 VPN이 연결되어 있으면 단일 터널 정책에 따라 먼저 전환 여부를 묻습니다.
+    - 트레이 우클릭 메뉴: **북마크 → [VPN 프로필] → 북마크(SSH/Web/RDP)**, 하단의 **북마크 관리…**.
+    - **`Ctrl+B`** 또는 **북마크 관리…** 로 추가/수정/삭제 대화상자를 엽니다. 입력은 CLI와 같은 검증을 거치며 `bookmarks.json`(기본 `%LOCALAPPDATA%\OpenConnectSg`)에 즉시 저장되고, CLI에서 파일을 바꾸면 3초 이내에 목록에 반영됩니다. 비밀번호/토큰 입력란은 없습니다.
+  - **단축키**: `F5` 새로고침, `Enter` 연결 / 북마크 열기, `Delete` 연결 해제, `Ctrl+N` 새 프로필, `Ctrl+B` 북마크 관리
 
 ---
 
@@ -442,7 +448,7 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
       /_/                                                           /____/   
    ==============================================================================
-    OpenConnectSg :: System Upgrade & Maintenance (v1.1.0)
+    OpenConnectSg :: System Upgrade & Maintenance (v1.2.0)
    ==============================================================================
 
    [Step 1/3] Fetching latest release package...
@@ -455,11 +461,11 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
    [Step 2/3] Deploying updated binaries...
 
      Target Directory  : C:\Program Files\OpenConnect\bin
-     Target Version    : openconnectsg 1.1.0 (Current: 1.0.6)
+     Target Version    : openconnectsg 1.2.0 (Current: 1.1.0)
      Status            : Already up to date. No upgrade required.
 
    ==============================================================================
-    Already up to date! (openconnectsg 1.1.0)
+    Already up to date! (openconnectsg 1.2.0)
     No changes were made to binaries or active background services.
    ==============================================================================
   ```
@@ -485,10 +491,10 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
       /_/                                                           /____/   
    ==============================================================================
-    OpenConnectSg :: System & Version Information (v1.1.0)
+    OpenConnectSg :: System & Version Information (v1.2.0)
    ==============================================================================
 
-    Version       : openconnectsg 1.1.0
+    Version       : openconnectsg 1.2.0
     Binary Path   : C:\Program Files\OpenConnect\bin
     Profiles Path : C:\Program Files\OpenConnect\profiles
     Repository    : https://github.com/sparklings/openconnectsg

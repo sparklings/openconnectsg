@@ -69,7 +69,7 @@ Describe 'Start-BookmarkClient' {
   It 'opens URLs through the shell and processes with an argument string' {
     Mock Start-Process {}
     Start-BookmarkClient (Get-BookmarkLaunchPlan (New-Bm @{ protocol = 'https'; host = 'wiki.corp' }))
-    Assert-MockCalled Start-Process -Times 1 -ParameterFilter { $FilePath -eq 'https://wiki.corp' }
+    Assert-MockCalled Start-Process -Times 1 -ParameterFilter { $FilePath -eq 'explorer.exe' -and $ArgumentList -eq 'https://wiki.corp' }
     Start-BookmarkClient (Get-BookmarkLaunchPlan (New-Bm @{ protocol = 'rdp'; host = '10.0.0.9' }))
     Assert-MockCalled Start-Process -Times 1 -ParameterFilter { $FilePath -eq 'mstsc.exe' -and $ArgumentList -eq '/v:10.0.0.9:3389' }
   }
