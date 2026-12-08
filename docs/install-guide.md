@@ -201,7 +201,7 @@ openconnectsg setup
 ### 6.2. Tray GUI Features
 
 * **원클릭 터널 제어**:
-  - 트레이 아이콘 우클릭 컨텍스트 메뉴에서 등록된 프로필 선택 후 즉시 **Connect** / **Disconnect**.
+  - 트레이 아이콘 우클릭 메뉴(Windows 11 스타일, 계단식): 프로필 항목에 마우스를 올리면 하위 메뉴에서 **연결** / **연결 해제** 를 선택합니다. 연결된 프로필에는 ✓ 가 표시되고, **북마크 ▸ [VPN 프로필] ▸ 항목** 도 같은 방식의 하위 메뉴입니다.
   - 상태에 따른 트레이 아이콘 동적 툴팁 (예: `OpenConnectSg: Connected (vpn-office)`).
 * **Network & Route Inspector (상태 검사기 창)**:
   - 트레이 아이콘 더블 클릭 또는 컨텍스트 메뉴에서 **Status** 선택 시 상세 모니터링 창 노출.

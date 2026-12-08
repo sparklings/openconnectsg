@@ -353,8 +353,8 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         $r.Done | Should Be $true
         $r.Exit | Should Be 0
         $r.ErrLog | Should BeNullOrEmpty
-        @($r.Shots).Count | Should Be 5                      # normal, minimum size, bookmarks, manager, editor
-        ($r.Shots | Where-Object { $_.Length -lt 5000 }).Count | Should Be 0
+        @($r.Shots).Count | Should Be 7                      # normal, minimum size, bookmarks, tray menu, tray submenu, manager, editor
+        ($r.Shots | Where-Object { $_.Length -lt 5000 -and $_.Name -notlike '*menusub*' }).Count | Should Be 0   # the submenu is only two small items
         # Bookmark view (state dump works even when the desktop is locked and screenshots show the lock screen)
         $b = $r.State['bookmarks']
         $b.view | Should Be 'bookmarks'
@@ -366,6 +366,9 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         $b.bookmarkRows[2] | Should Match '^VPN 미등록\|Orphan RDP'
         ($b.bookmarkKeys -join ',') | Should Be 'Disconnected,Disconnected,Error'
         (@($b.menuTop) -join '|') | Should Match '북마크 \(Bookmarks\)'
+        # Cascading tray menu: every profile has a submenu with its actions, drawn by the palette renderer
+        (@($b.menuProfileGroups) -join '|') | Should Match 'vpn1\.example\.com\) => 연결 ; 연결 해제'
+        $b.menuRenderer | Should Be 'MenuRenderer'
         (@($b.menuBookmarkGroups) -join '|') | Should Match 'Prod Web 01  \(SSH\) ; Confluence  \(Web\)'
         (@($b.menuBookmarkGroups) -join '|') | Should Match 'gone-vpn \(미등록\) =>'
         # Layout audit at this DPI scale: no overlap, no controls outside their parent, no clipped text (all stages and dialogs)

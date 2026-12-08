@@ -62,6 +62,91 @@ if (-not ('OcsgTray.Native' -as [type])) {
 [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 '@
 }
+# Windows 11 style context menu renderer (no image gutter strip, rounded hover, thin separators, check mark, chevron arrows).
+# ToolStrip renderers can only be customised by subclassing, hence a small C# type.
+if (-not ('OcsgTray.MenuRenderer' -as [type])) {
+  Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+namespace OcsgTray {
+  public class MenuColors : ProfessionalColorTable {
+    public Color Back = Color.Black;
+    public Color Edge = Color.Gray;
+    public override Color ToolStripDropDownBackground { get { return Back; } }
+    public override Color MenuBorder { get { return Edge; } }
+    public override Color ImageMarginGradientBegin { get { return Back; } }
+    public override Color ImageMarginGradientMiddle { get { return Back; } }
+    public override Color ImageMarginGradientEnd { get { return Back; } }
+    public override Color MenuItemBorder { get { return Back; } }
+    public override Color MenuItemSelected { get { return Back; } }
+    public override Color MenuItemSelectedGradientBegin { get { return Back; } }
+    public override Color MenuItemSelectedGradientEnd { get { return Back; } }
+  }
+  public class MenuRenderer : ToolStripProfessionalRenderer {
+    public Color Back, Hover, Edge, Fore, Muted;
+    public float Scale = 1f;
+    public MenuRenderer(Color back, Color hover, Color edge, Color fore, Color muted, float scale) : base(new MenuColors { Back = back, Edge = edge }) {
+      Back = back; Hover = hover; Edge = edge; Fore = fore; Muted = muted; Scale = scale; RoundedEdges = false;
+    }
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
+      using (SolidBrush b = new SolidBrush(Back)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+    }
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
+      if (!(e.ToolStrip is ToolStripDropDown)) return;
+      using (Pen p = new Pen(Edge)) e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+    }
+    protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) { }
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
+      if (!e.Item.Selected || !e.Item.Enabled) return;
+      Graphics g = e.Graphics;
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      int inset = (int)Math.Round(4 * Scale), r = (int)Math.Round(6 * Scale);
+      Rectangle rc = new Rectangle(inset, 1, e.Item.Width - 2 * inset, e.Item.Height - 2);
+      using (GraphicsPath path = Round(rc, r))
+      using (SolidBrush b = new SolidBrush(Hover)) g.FillPath(b, path);
+    }
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+      e.TextColor = e.Item.Enabled ? Fore : Muted;
+      base.OnRenderItemText(e);
+    }
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
+      Graphics g = e.Graphics;
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      Rectangle c = e.ImageRectangle;
+      float w = c.Width, h = c.Height;
+      using (Pen p = new Pen(Fore, Math.Max(1.5f, 1.6f * Scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+        g.DrawLines(p, new PointF[] { new PointF(c.Left + w * 0.24f, c.Top + h * 0.54f), new PointF(c.Left + w * 0.43f, c.Top + h * 0.72f), new PointF(c.Left + w * 0.78f, c.Top + h * 0.30f) });
+      }
+    }
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
+      Graphics g = e.Graphics;
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      Rectangle a = e.ArrowRectangle;
+      float cx = a.Left + a.Width / 2f, cy = a.Top + a.Height / 2f, s = 3.2f * Scale;
+      using (Pen p = new Pen(e.Item.Enabled ? Fore : Muted, Math.Max(1.4f, 1.4f * Scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+        g.DrawLines(p, new PointF[] { new PointF(cx - s * 0.6f, cy - s), new PointF(cx + s * 0.6f, cy), new PointF(cx - s * 0.6f, cy + s) });
+      }
+    }
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
+      int y = e.Item.Height / 2, pad = (int)Math.Round(10 * Scale);
+      using (Pen p = new Pen(Edge)) e.Graphics.DrawLine(p, pad, y, e.Item.Width - pad, y);
+    }
+    static GraphicsPath Round(Rectangle r, int radius) {
+      int d = Math.Max(2, radius * 2);
+      GraphicsPath gp = new GraphicsPath();
+      gp.AddArc(r.Left, r.Top, d, d, 180, 90);
+      gp.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+      gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+      gp.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+      gp.CloseFigure();
+      return gp;
+    }
+  }
+}
+'@
+}
 [void][OcsgTray.Native]::ShowWindow([OcsgTray.Native]::GetConsoleWindow(), 0)
 [void][OcsgTray.Native]::SetProcessDPIAware()
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -413,11 +498,11 @@ function Get-ThemePalette([bool]$light) {
   $c = { param($r, $g, $b) [System.Drawing.Color]::FromArgb($r, $g, $b) }
   if ($light) {
     return @{ Light = $true; Back = (& $c 243 243 243); Panel = (& $c 249 249 249); Input = (& $c 255 255 255); Fore = (& $c 28 28 28)
-              Muted = (& $c 96 96 96); Button = (& $c 253 253 253); Border = (& $c 200 200 200); Select = (& $c 204 228 255)
+              Muted = (& $c 96 96 96); Button = (& $c 253 253 253); Border = (& $c 200 200 200); Select = (& $c 204 228 255); Hover = (& $c 232 232 232)
               Connected = (& $c 22 128 66); Connecting = (& $c 176 110 0); Disconnected = (& $c 100 116 139); Error = (& $c 200 30 30) }
   }
   return @{ Light = $false; Back = (& $c 32 32 32); Panel = (& $c 39 39 39); Input = (& $c 28 28 28); Fore = (& $c 235 235 235)
-            Muted = (& $c 160 160 160); Button = (& $c 55 55 55); Border = (& $c 85 85 85); Select = (& $c 44 72 108)
+            Muted = (& $c 160 160 160); Button = (& $c 55 55 55); Border = (& $c 85 85 85); Select = (& $c 44 72 108); Hover = (& $c 62 62 62)
             Connected = (& $c 76 206 130); Connecting = (& $c 245 176 65); Disconnected = (& $c 150 163 184); Error = (& $c 248 113 113) }
 }
 
@@ -769,6 +854,7 @@ $tray.Visible = $true
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.Font = $font
 $tray.ContextMenuStrip = $menu
+$menu.Add_Closed({ if ($script:menuDirty) { $script:menuDirty = $false; try { Rebuild-Menu } catch { } } })
 
 # ============================================================================
 #  State + actions
@@ -853,6 +939,7 @@ function Apply-Theme {
   $chkAuto.BackColor = $p.Panel; Set-InputTheme $chkAuto
   $lblStatus.ForeColor = $p.Muted; $lblDpi.ForeColor = $p.Muted
   $menu.BackColor = $p.Panel; $menu.ForeColor = $p.Fore
+  Update-MenuStyle
   $oldIl = $lv.SmallImageList
   $il = New-BadgeImageList
   $lv.SmallImageList = $il; $lvBm.SmallImageList = $il
@@ -1053,23 +1140,67 @@ function Do-DisconnectProfile($p) {
   else { Invoke-Cli '모든 연결 해제' @('disconnect', 'all') }
 }
 
+# ---- Tray context menu: Windows 11 look (palette renderer, roomy items, rounded popup corners) ----
+function New-MenuRenderer {
+  $p = $script:pal
+  return New-Object OcsgTray.MenuRenderer($p.Back, $p.Hover, $p.Border, $p.Fore, $p.Muted, [single]$script:uiScale)
+}
+
+function Register-MenuPopup($dd) {
+  if ($dd.Tag -eq 'ocsg-popup') { return }
+  $dd.Tag = 'ocsg-popup'
+  $dd.Add_HandleCreated({
+      param($s, $e)
+      try {
+        $round = 2; [void][OcsgTray.Native]::DwmSetWindowAttribute($s.Handle, 33, [ref]$round, 4)   # DWMWA_WINDOW_CORNER_PREFERENCE = round
+        $dark = if ($script:pal.Light) { 0 } else { 1 }; [void][OcsgTray.Native]::DwmSetWindowAttribute($s.Handle, 20, [ref]$dark, 4)
+      } catch { }
+    })
+}
+
+function Set-MenuStyle($items, $renderer) {
+  foreach ($it in $items) {
+    if ($it -isnot [System.Windows.Forms.ToolStripMenuItem]) { continue }
+    $it.Padding = New-Object System.Windows.Forms.Padding((S 4), (S 6), (S 4), (S 6))
+    $it.BackColor = $script:pal.Back; $it.ForeColor = $script:pal.Fore
+    if ($it.HasDropDownItems) {
+      $it.DropDown.Renderer = $renderer; $it.DropDown.BackColor = $script:pal.Back; $it.DropDown.Font = $font
+      $it.DropDown.MinimumSize = New-Object System.Drawing.Size((S 200), 0)
+      Register-MenuPopup $it.DropDown
+      Set-MenuStyle $it.DropDownItems $renderer
+    }
+  }
+}
+
+function Update-MenuStyle {
+  $r = New-MenuRenderer
+  $menu.Renderer = $r; $menu.BackColor = $script:pal.Back; $menu.MinimumSize = New-Object System.Drawing.Size((S 260), 0)
+  Register-MenuPopup $menu
+  Set-MenuStyle $menu.Items $r
+}
+
 function Rebuild-Menu {
+  if ($menu.Visible) { $script:menuDirty = $true; return }   # never swap items under an open menu; rebuilt when it closes
+  # Items.Clear() does not dispose: every discarded submenu keeps its popup window (USER object) alive -> dispose explicitly
+  $old = @($menu.Items)
   $menu.Items.Clear()
+  foreach ($o in $old) { try { $o.Dispose() } catch { } }
   $active = $script:profiles | Where-Object { $_.State -ne 'Disconnected' }
   $head = if ($active) { ($active | ForEach-Object { "$(Get-StateText $_.State): $($_.Display)" }) -join ', ' } else { 'VPN 연결 안 됨' }
   $hi = $menu.Items.Add($head); $hi.Enabled = $false
   [void]$menu.Items.Add('-')
+  # Cascading menu: one entry per VPN profile, its actions in a submenu (checked = connected)
   foreach ($p in $script:profiles) {
     $it = New-Object System.Windows.Forms.ToolStripMenuItem("$($p.Display)  ($($p.Host))")
     $it.Tag = $p.Name
     $it.Checked = $p.State -eq 'Connected'
-    $it.Enabled = $isAdmin -and -not $script:job
-    $it.BackColor = $script:pal.Panel; $it.ForeColor = $script:pal.Fore
-    $it.Add_Click({
-        $n = $this.Tag
-        $pp = $script:profiles | Where-Object { $_.Name -eq $n } | Select-Object -First 1
-        if ($pp.State -eq 'Disconnected') { Do-ConnectProfile $pp } else { Do-DisconnectProfile $pp }
-      })
+    $conn = New-Object System.Windows.Forms.ToolStripMenuItem('연결')
+    $conn.Tag = $p.Name; $conn.Enabled = $isAdmin -and ($p.State -eq 'Disconnected') -and -not $script:job
+    $conn.Add_Click({ $n = $this.Tag; $pp = $script:profiles | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if ($pp) { Do-ConnectProfile $pp } })
+    $disc = New-Object System.Windows.Forms.ToolStripMenuItem('연결 해제')
+    $disc.Tag = $p.Name; $disc.Enabled = $isAdmin -and ($p.State -ne 'Disconnected') -and -not $script:job
+    $disc.Add_Click({ $n = $this.Tag; $pp = $script:profiles | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if ($pp) { Do-DisconnectProfile $pp } })
+    [void]$it.DropDownItems.Add($conn); [void]$it.DropDownItems.Add($disc)
     [void]$menu.Items.Add($it)
   }
   if ($script:bmAvailable) { [void]$menu.Items.Add('-'); Add-BookmarkMenu }
@@ -1079,10 +1210,11 @@ function Rebuild-Menu {
   $ev = $menu.Items.Add('이벤트 뷰어 열기 (Event Viewer)')
   $ev.Add_Click({ Open-EventViewer })
   [void]$menu.Items.Add('-')
-  $o = $menu.Items.Add('창 열기'); $o.Font = New-Object System.Drawing.Font($font, [System.Drawing.FontStyle]::Bold)
+  $o = $menu.Items.Add('창 열기'); $o.Font = $fontBold
   $o.Add_Click({ Show-Main })
   $x = $menu.Items.Add('종료')
   $x.Add_Click({ Exit-Tray })
+  Update-MenuStyle
 }
 
 # ============================================================================
@@ -1645,13 +1777,22 @@ $form.Add_KeyDown({
     elseif ($e.KeyCode -eq 'Delete' -and -not $inText -and $form.ActiveControl -eq $lv) { $e.Handled = $true; $e.SuppressKeyPress = $true; if ($btnDisconnect.Enabled) { $btnDisconnect.PerformClick() } }
   })
 
+# Test hook helper: bitmap of a window. Screen copy first (shows what the user sees); when the desktop is locked / on a secure
+# desktop CopyFromScreen throws, then the control paints itself (DrawToBitmap).
+function Get-WindowBitmap($ctrl) {
+  $r = $ctrl.Bounds
+  $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
+  try {
+    $gr = [System.Drawing.Graphics]::FromImage($bmp)
+    try { $gr.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size) } finally { $gr.Dispose() }
+  } catch { $ctrl.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $r.Width, $r.Height))) }
+  return $bmp
+}
+
 # Test hook helper: PNG of a window (OCSG_TRAY_SNAPSHOT only)
 function Save-WindowShot($ctrl, [string]$tag) {
   $theme = if ($script:isLight) { 'light' } else { 'dark' }
-  $r = $ctrl.Bounds
-  $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
-  $gr = [System.Drawing.Graphics]::FromImage($bmp)
-  $gr.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $gr.Dispose()
+  $bmp = Get-WindowBitmap $ctrl
   $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('tray-{0}-{1}x-{2}.png' -f $theme, $script:uiScale, $tag)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
 }
 
@@ -1684,13 +1825,14 @@ function Save-TrayState([string]$tag, [hashtable]$extra = @{}) {
       if ($g -is [System.Windows.Forms.ToolStripMenuItem] -and $g.HasDropDownItems) { $groups += ("{0} => {1}" -f $g.Text, ((& $menuText $g.DropDownItems) -join ' ; ')) }
     }
   }
+  $profMenu = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.HasDropDownItems -and $_.Text -notlike '북마크*' } | ForEach-Object { '{0} => {1}' -f $_.Text, ((& $menuText $_.DropDownItems) -join ' ; ') })
   $o = [ordered]@{
     tag = $tag; view = $script:viewMode; scale = $script:uiScale
     profileRows = (& $rows $lv); bookmarkRows = (& $rows $lvBm); bookmarkKeys = @($lvBm.Items | ForEach-Object { $_.ImageKey })
     bookmarkListVisible = $lvBm.Visible; profileListVisible = $lv.Visible
     quickConnectVisible = $btnBmOpen.Visible; quickConnectEnabled = $btnBmOpen.Enabled; manageVisible = $btnBmManage.Visible
     menuTop = (& $menuText $menu.Items); menuBookmarkGroups = $groups
-    headerPixels = (Get-HeaderPixels)
+    headerPixels = (Get-HeaderPixels); menuProfileGroups = @($profMenu); menuRenderer = $menu.Renderer.GetType().Name
   }
   foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }
   [System.IO.File]::WriteAllText((Join-Path $env:OCSG_TRAY_SNAPSHOT "state-$tag.json"), ($o | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
@@ -1832,10 +1974,7 @@ $form.Add_Shown({
             $theme = if ($script:isLight) { 'light' } else { 'dark' }
             $shot = {
               param($tag)
-              $r = $form.Bounds
-              $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
-              $gr = [System.Drawing.Graphics]::FromImage($bmp)
-              $gr.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $gr.Dispose()
+              $bmp = Get-WindowBitmap $form
               $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('tray-{0}-{1}x-{2}.png' -f $theme, $script:uiScale, $tag)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
             }
             & $shot 'normal'
@@ -1850,6 +1989,13 @@ $form.Add_Shown({
             $rbBookmarks.Checked = $true; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 800
             & $shot 'bookmarks'
             Save-TrayState 'bookmarks' @{ layoutIssues = @(Get-LayoutIssues $form) }
+            # Tray context menu: top level (hover on the profile entry) and its cascading submenu
+            $menu.Show($form, (New-Object System.Drawing.Point((S 60), (S 60)))); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400
+            $profItem = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.HasDropDownItems } | Select-Object -First 1)
+            if ($profItem.Count -gt 0) { $profItem[0].Select(); $profItem[0].ShowDropDown(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400 }
+            Save-WindowShot $menu 'menu'
+            if ($profItem.Count -gt 0) { Save-WindowShot $profItem[0].DropDown 'menusub' }
+            $menu.Close(); [System.Windows.Forms.Application]::DoEvents()
             # Scripted add + edit through the real dialogs and handlers (also proves the store is written)
             $script:dlgHook = {
               param($d)
