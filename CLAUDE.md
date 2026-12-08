@@ -40,7 +40,17 @@
 - 본문에는 변경 내용을 항목별로 요약합니다.
 - 비밀 정보(토큰, 비밀번호, 인증서 개인키 등)를 커밋·이슈·로그에 남기지 않습니다.
 
-## 4. 릴리스 절차
+## 4. 테스트 (push 전 필수)
+
+- 테스트는 `tests/`의 Pester 3.4(Windows PowerShell 5.1)이며, CI 없이 **로컬에서 실행**합니다. 상세는 [tests/README.md](tests/README.md).
+- **`develop`(및 `main`)에 push하기 전에 전체 테스트를 반드시 실행**하고 모두 통과해야 합니다.
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Invoke-AllTests.ps1
+  ```
+- clone 후 한 번 `tests\Install-GitHooks.ps1`을 실행하면 `.githooks/pre-push`가 push 전에 자동으로 테스트를 실행하고, 실패하면 push를 막습니다. 훅을 우회(`--no-verify`)하지 않습니다.
+- 새 기능을 추가할 때는 해당 기능의 단위·통합 테스트를 같은 커밋에 추가합니다. `src\`에 새 파일을 추가하면 설치(`install-openconnectsg.ps1`)와 `upgrade` 복사 목록에도 반드시 추가합니다(`Distribution.Tests.ps1`이 검사).
+
+## 5. 릴리스 절차
 
 버전은 [Semantic Versioning](https://semver.org/lang/ko/), 변경 이력은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/) 형식입니다.
 
@@ -68,7 +78,7 @@ git push origin develop
 - `git merge --squash`는 커밋을 만들지 않으므로 직접 `git commit` 합니다. 충돌이 나면 중단하고 보고합니다.
 - 태그 형식은 `v1.0.5`처럼 `v` + SemVer 입니다.
 
-## 5. 에이전트 작업 원칙
+## 6. 에이전트 작업 원칙
 
 - **지시받은 범위와 순서만** 수행하고, 완료 후 결과를 보고하고 멈춥니다.
 - 예상치 못한 상황(인증 오류 403, 원격이 앞서 있음, 충돌 등)이 생기면 **작업을 멈추고 보고**합니다. 임의의 우회책을 쓰지 않습니다.

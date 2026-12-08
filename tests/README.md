@@ -17,6 +17,14 @@ Invoke-Pester -Path .\tests
 Invoke-Pester -Path .\tests\CompareVersionString.Tests.ps1
 ```
 
+## push 전 자동 실행 (필수)
+
+저장소를 clone한 뒤 **한 번** 실행하면, 이후 모든 `git push` 전에 전체 테스트가 자동 실행되고 실패 시 push가 중단됩니다.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Install-GitHooks.ps1
+```
+
 ## 구성
 
 | 파일 | 내용 |
@@ -25,6 +33,11 @@ Invoke-Pester -Path .\tests\CompareVersionString.Tests.ps1
 | `Version.Tests.ps1` | `$script:Version` ↔ `CHANGELOG.md` 최신 항목 ↔ `README.md` 배지 일관성 |
 | `CompareVersionString.Tests.ps1` | 업그레이드 버전 비교 함수 단위 테스트 |
 | `EventIds.Tests.ps1` | EventID 분류 규칙(1000~5001)과 로깅 정책 |
+| `Functions.Tests.ps1` | 단위 테스트: `Get-ConnectArgs`, `Resolve-Profile` |
+| `Integration.Tests.ps1` | 통합 테스트: 실제 CLI를 자식 프로세스로 실행(`-v`, `version`, `help`, 알 수 없는 명령의 종료 코드) |
+| `Distribution.Tests.ps1` | `src\` 파일이 설치·업그레이드 복사 목록에 모두 포함되는지, `.gitattributes` 바이너리/CRLF 규칙, PS 5.1 실행 |
+| `Invoke-AllTests.ps1` | 전체 실행기 (실패 시 종료 코드 1) |
+| `Install-GitHooks.ps1` | `core.hooksPath`를 `.githooks`로 설정 (push 전 자동 테스트) |
 | `helpers/OcsTestHelper.ps1` | 공용 헬퍼 (AST로 함수 정의만 추출) |
 
 ## 작성 규칙
