@@ -448,7 +448,7 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
       /_/                                                           /____/   
    ==============================================================================
-    OpenConnectSg :: System Upgrade & Maintenance (v1.2.1)
+    OpenConnectSg :: System Upgrade & Maintenance (v1.2.2)
    ==============================================================================
 
    [Step 1/3] Fetching latest release package...
@@ -461,11 +461,11 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
    [Step 2/3] Deploying updated binaries...
 
      Target Directory  : C:\Program Files\OpenConnect\bin
-     Target Version    : openconnectsg 1.2.1 (Current: 1.2.0)
+     Target Version    : openconnectsg 1.2.2 (Current: 1.2.1)
      Status            : Already up to date. No upgrade required.
 
    ==============================================================================
-    Already up to date! (openconnectsg 1.2.1)
+    Already up to date! (openconnectsg 1.2.2)
     No changes were made to binaries or active background services.
    ==============================================================================
   ```
@@ -491,10 +491,10 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
       /_/                                                           /____/   
    ==============================================================================
-    OpenConnectSg :: System & Version Information (v1.2.1)
+    OpenConnectSg :: System & Version Information (v1.2.2)
    ==============================================================================
 
-    Version       : openconnectsg 1.2.1
+    Version       : openconnectsg 1.2.2
     Binary Path   : C:\Program Files\OpenConnect\bin
     Profiles Path : C:\Program Files\OpenConnect\profiles
     Repository    : https://github.com/sparklings/openconnectsg

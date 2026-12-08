@@ -52,6 +52,7 @@ if (-not ('OcsgTray.Native' -as [type])) {
 [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr handle);
 [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
 [DllImport("user32.dll")] public static extern int GetScrollPos(IntPtr hWnd, int nBar);
+[DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 [DllImport("uxtheme.dll", EntryPoint = "#135")] public static extern int SetPreferredAppMode(int mode);
 [DllImport("uxtheme.dll", EntryPoint = "#136")] public static extern void FlushMenuThemes();
 [DllImport("uxtheme.dll", EntryPoint = "#133")] public static extern bool AllowDarkModeForWindow(IntPtr hWnd, bool allow);
@@ -85,10 +86,10 @@ namespace OcsgTray {
     public override Color MenuItemSelectedGradientEnd { get { return Back; } }
   }
   public class MenuRenderer : ToolStripProfessionalRenderer {
-    public Color Back, Hover, Edge, Fore, Muted;
+    public Color Back, Hover, Edge, Fore, Muted, Dot;
     public float Scale = 1f;
-    public MenuRenderer(Color back, Color hover, Color edge, Color fore, Color muted, float scale) : base(new MenuColors { Back = back, Edge = edge }) {
-      Back = back; Hover = hover; Edge = edge; Fore = fore; Muted = muted; Scale = scale; RoundedEdges = false;
+    public MenuRenderer(Color back, Color hover, Color edge, Color fore, Color muted, Color dot, float scale) : base(new MenuColors { Back = back, Edge = edge }) {
+      Back = back; Hover = hover; Edge = edge; Fore = fore; Muted = muted; Dot = dot; Scale = scale; RoundedEdges = false;
     }
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
       using (SolidBrush b = new SolidBrush(Back)) e.Graphics.FillRectangle(b, e.AffectedBounds);
@@ -109,16 +110,28 @@ namespace OcsgTray {
     }
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
       e.TextColor = e.Item.Enabled ? Fore : Muted;
+      // Vertically centre the text in the item (the default rectangle sits at the top once the item has extra padding).
+      Size sz = TextRenderer.MeasureText(e.Graphics, e.Text, e.TextFont, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding);
+      Rectangle r = e.TextRectangle;
+      // CJK-capable fonts reserve a tall ascent, so Latin / Hangul ink sits below the middle of the line box: lift the box by that difference.
+      float em = e.TextFont.SizeInPoints * e.Graphics.DpiY / 72f, lift = 0f;
+      try {
+        FontFamily ff = e.TextFont.FontFamily; FontStyle st = e.TextFont.Style;
+        float asc = ff.GetCellAscent(st) * em / ff.GetEmHeight(st), desc = ff.GetCellDescent(st) * em / ff.GetEmHeight(st);
+        lift = Math.Max(0f, (asc - desc) / 2f - 0.26f * em);
+      } catch { }
+      e.TextRectangle = new Rectangle(r.Left, (int)Math.Round((e.Item.Height - sz.Height) / 2f - lift), r.Width, sz.Height);
+      e.TextFormat = (e.TextFormat & ~(TextFormatFlags.Top | TextFormatFlags.Bottom)) | TextFormatFlags.VerticalCenter;
       base.OnRenderItemText(e);
     }
+    // Connection marker: a filled dot in the connected colour, centred in the left gutter and vertically in the item.
     protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
       Graphics g = e.Graphics;
       g.SmoothingMode = SmoothingMode.AntiAlias;
       Rectangle c = e.ImageRectangle;
-      float w = c.Width, h = c.Height;
-      using (Pen p = new Pen(Fore, Math.Max(1.5f, 1.6f * Scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
-        g.DrawLines(p, new PointF[] { new PointF(c.Left + w * 0.24f, c.Top + h * 0.54f), new PointF(c.Left + w * 0.43f, c.Top + h * 0.72f), new PointF(c.Left + w * 0.78f, c.Top + h * 0.30f) });
-      }
+      float d = Math.Max(8f, 9f * Scale);
+      float inset = (float)Math.Round(4 * Scale), cx = inset + 9f * Scale, cy = e.Item.Height / 2f;
+      using (SolidBrush b = new SolidBrush(Dot)) g.FillEllipse(b, cx - d / 2f, cy - d / 2f, d, d);
     }
     protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
       Graphics g = e.Graphics;
@@ -824,6 +837,15 @@ $btnBar.Dock = 'Fill'; $btnBar.AutoSize = $true; $btnBar.Margin = New-Object Sys
 function New-Btn($text) {
   $b = New-Object System.Windows.Forms.Button
   $b.Text = $text; $b.AutoSize = $true; $b.Padding = New-Object System.Windows.Forms.Padding((S 8), (S 2), (S 8), (S 2))
+  # Dark theme: the system draws disabled flat-button text in a grey that is nearly the button colour; redraw it in the palette's muted colour.
+  $b.Add_Paint({
+      param($s, $e)
+      if ($s.Enabled -or $script:pal.Light) { return }
+      $r = $s.ClientRectangle; $r.Inflate(-1, -1)
+      $br = New-Object System.Drawing.SolidBrush($s.BackColor); $e.Graphics.FillRectangle($br, $r); $br.Dispose()
+      [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $script:pal.Muted,
+        ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::SingleLine -bor [System.Windows.Forms.TextFormatFlags]::NoPadding))
+    })
   $btnBar.Controls.Add($b); return $b
 }
 $btnConnect    = New-Btn '연결'
@@ -1029,16 +1051,16 @@ function Sync-ProfileList($list) {
 }
 
 # Replace the report text without moving what the user is looking at (first visible line + horizontal offset).
-function Set-ReportText([string]$new) {
+function Set-ReportText([string]$new, [bool]$keepScroll = $true) {
   $norm = $new -replace "`r`n", "`n"
   $cur = $txt.Text -replace "`r`n", "`n"
   if ($norm -eq $cur) { return }
   $h = $txt.Handle
-  $line = [int][OcsgTray.Native]::SendMessage($h, 0xCE, [IntPtr]::Zero, [IntPtr]::Zero)      # EM_GETFIRSTVISIBLELINE
-  $hpx = [OcsgTray.Native]::GetScrollPos($h, 0)                                             # SB_HORZ (pixels)
-  $selStart = $txt.SelectionStart; $selLen = $txt.SelectionLength
-  [void][OcsgTray.Native]::SendMessage($h, 0x000B, [IntPtr]0, [IntPtr]::Zero)               # WM_SETREDRAW off
-  try {
+  # A different profile (or the first real report) starts at the top; a refresh of the same report keeps the user's position.
+  $line = if ($keepScroll) { [int][OcsgTray.Native]::SendMessage($h, 0xCE, [IntPtr]::Zero, [IntPtr]::Zero) } else { 0 }   # EM_GETFIRSTVISIBLELINE
+  $hpx = if ($keepScroll) { [OcsgTray.Native]::GetScrollPos($h, 0) } else { 0 }              # SB_HORZ (pixels)
+  $selStart = if ($keepScroll) { $txt.SelectionStart } else { 0 }; $selLen = if ($keepScroll) { $txt.SelectionLength } else { 0 }
+  try {   # no WM_SETREDRAW toggling: scrolling while redraw is off left the control half painted (#33)
     $txt.Text = $new
     $txt.SelectionStart = [Math]::Min($selStart, $txt.TextLength)
     $txt.SelectionLength = [Math]::Min($selLen, $txt.TextLength - $txt.SelectionStart)
@@ -1047,8 +1069,8 @@ function Set-ReportText([string]$new) {
     $dCol = [int][Math]::Round(($hpx - [OcsgTray.Native]::GetScrollPos($h, 0)) / $cw)
     if ($dLine -ne 0 -or $dCol -ne 0) { [void][OcsgTray.Native]::SendMessage($h, 0xB6, [IntPtr]$dCol, [IntPtr]$dLine) }   # EM_LINESCROLL
   } finally {
-    [void][OcsgTray.Native]::SendMessage($h, 0x000B, [IntPtr]1, [IntPtr]::Zero)             # WM_SETREDRAW on
-    $txt.Invalidate()
+    # Repaint everything including the frame / scroll bar, synchronously (RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW)
+    [void][OcsgTray.Native]::RedrawWindow($h, [IntPtr]::Zero, [IntPtr]::Zero, 0x0001 -bor 0x0004 -bor 0x0400 -bor 0x0080 -bor 0x0100)
   }
 }
 
@@ -1106,7 +1128,8 @@ function Complete-Report {
   $sel = Get-Selected
   $selName = if ($sel) { $sel.Name } else { '' }
   if ($selName -eq $script:reportFor) {
-    Set-ReportText $new
+    Set-ReportText $new ($script:reportShownFor -eq $script:reportFor)
+    $script:reportShownFor = $script:reportFor
     $script:lastReport = Get-Date
     # Connected but routes not installed yet → look again shortly
     if ($new -match 'Split tunnel, 0개' -or $new -match '터널 어댑터가 아직') { $script:refreshAt += (Get-Date).AddSeconds(5) }
@@ -1174,7 +1197,7 @@ function Do-DisconnectProfile($p) {
 # ---- Tray context menu: Windows 11 look (palette renderer, roomy items, rounded popup corners) ----
 function New-MenuRenderer {
   $p = $script:pal
-  return New-Object OcsgTray.MenuRenderer($p.Back, $p.Hover, $p.Border, $p.Fore, $p.Muted, [single]$script:uiScale)
+  return New-Object OcsgTray.MenuRenderer($p.Back, $p.Hover, $p.Border, $p.Fore, $p.Muted, $p.Connected, [single]$script:uiScale)
 }
 
 function Register-MenuPopup($dd) {
@@ -1846,6 +1869,46 @@ function Get-HeaderPixels {
   return $o
 }
 
+# Test hook: rendered pixels of the tray menu (connection dot colour / text centring) and of a disabled button (text contrast).
+function Get-UiPixels([string]$part) {
+  $o = [ordered]@{}
+  $lum = { param($c) $f = { param($v) $v = $v / 255.0; if ($v -le 0.03928) { $v / 12.92 } else { [Math]::Pow(($v + 0.055) / 1.055, 2.4) } }; 0.2126 * (& $f $c.R) + 0.7152 * (& $f $c.G) + 0.0722 * (& $f $c.B) }
+  $hex = { param($c) '#{0:X2}{1:X2}{2:X2}' -f $c.R, $c.G, $c.B }
+  if ($part -eq 'menu') { try {
+    $item = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.HasDropDownItems -and $_.Text -notlike '북마크*' } | Select-Object -First 1)
+    if ($item.Count -gt 0 -and $menu.Visible) {
+      $item[0].Checked = $true; $menu.Invalidate(); [System.Windows.Forms.Application]::DoEvents()
+      $bmp = New-Object System.Drawing.Bitmap($menu.Width, $menu.Height)
+      $menu.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $menu.Width, $menu.Height)))
+      $b = $item[0].Bounds
+      $cy = $b.Top + [int]($b.Height / 2); $cx = [int]([Math]::Round(4 * $script:uiScale) + 9 * $script:uiScale)
+      $bg = $bmp.GetPixel($b.Right - (S 40), $b.Top + 2)
+      # ink rows of the text (columns right of the dot gutter) -> top / bottom margin inside the item
+      $first = -1; $last = -1
+      for ($y = $b.Top + 1; $y -lt $b.Bottom - 1; $y++) {
+        for ($x = $b.Left + (S 40); $x -lt $b.Left + (S 160); $x += 1) {
+          $c = $bmp.GetPixel($x, $y)
+          if ([Math]::Abs($c.R - $bg.R) + [Math]::Abs($c.G - $bg.G) + [Math]::Abs($c.B - $bg.B) -gt 150) { if ($first -lt 0) { $first = $y }; $last = $y; break }
+        }
+      }
+      $o['menu'] = [ordered]@{ dot = (& $hex $bmp.GetPixel($cx, $cy)); dotExpected = (& $hex $script:pal.Connected); itemHeight = $b.Height
+                               textTopMargin = $(if ($first -ge 0) { $first - $b.Top } else { -1 }); textBottomMargin = $(if ($first -ge 0) { $b.Bottom - 1 - $last } else { -1 }) }
+      $bmp.Dispose()
+    }
+  } catch { $o['menu'] = @{ error = $_.Exception.Message } } }
+  if ($part -eq 'button') { try {
+    $bb = New-Object System.Drawing.Bitmap($btnConnect.Width, $btnConnect.Height)
+    $btnConnect.DrawToBitmap($bb, (New-Object System.Drawing.Rectangle(0, 0, $btnConnect.Width, $btnConnect.Height)))
+    $back = $bb.GetPixel((S 6), $btnConnect.Height / 2)
+    $best = 0.0; $bestC = $back
+    for ($y = (S 4); $y -lt $btnConnect.Height - (S 4); $y++) { for ($x = (S 8); $x -lt $btnConnect.Width - (S 8); $x++) { $c = $bb.GetPixel($x, $y); $d = [Math]::Abs((& $lum $c) - (& $lum $back)); if ($d -gt $best) { $best = $d; $bestC = $c } } }
+    $l1 = [Math]::Max((& $lum $bestC), (& $lum $back)); $l2 = [Math]::Min((& $lum $bestC), (& $lum $back))
+    $o['disabledButton'] = [ordered]@{ enabled = $btnConnect.Enabled; back = (& $hex $back); text = (& $hex $bestC); contrast = [Math]::Round(($l1 + 0.05) / ($l2 + 0.05), 2) }
+    $bb.Dispose()
+  } catch { $o['disabledButton'] = @{ error = $_.Exception.Message } } }
+  return $o
+}
+
 # Test hook: window state as JSON (works on a locked desktop where screenshots only show the lock screen)
 function Save-TrayState([string]$tag, [hashtable]$extra = @{}) {
   $rows = { param($lvw) @($lvw.Items | ForEach-Object { ($_.SubItems | ForEach-Object { $_.Text }) -join '|' }) }
@@ -1865,6 +1928,7 @@ function Save-TrayState([string]$tag, [hashtable]$extra = @{}) {
     quickConnectVisible = $btnBmOpen.Visible; quickConnectEnabled = $btnBmOpen.Enabled; manageVisible = $btnBmManage.Visible
     menuTop = (& $menuText $menu.Items); menuBookmarkGroups = $groups
     installIssue = [string]$script:installIssue; legacyCleaned = [int]$script:legacyCleaned
+    reportLength = $txt.TextLength; reportFirstVisibleLine = [int][OcsgTray.Native]::SendMessage($txt.Handle, 0xCE, [IntPtr]::Zero, [IntPtr]::Zero); reportLineCount = $txt.Lines.Count; reportText = [string]$txt.Text
     headerPixels = (Get-HeaderPixels); menuProfileGroups = @($profMenu); menuRenderer = $menu.Renderer.GetType().Name
   }
   foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }
@@ -2011,7 +2075,7 @@ $form.Add_Shown({
               $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('tray-{0}-{1}x-{2}.png' -f $theme, $script:uiScale, $tag)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
             }
             & $shot 'normal'
-            Save-TrayState 'normal' @{ layoutIssues = @(Get-LayoutIssues $form) }
+            Save-TrayState 'normal' @{ layoutIssues = @(Get-LayoutIssues $form); uiPixels = (Get-UiPixels 'button') }
             # Smallest allowed window with a very long lookup result: nothing may overlap
             $txtLookRes.Text = '203.0.113.45 → 일반 네트워크 · 이더넷 [회사 내부망 Corporate-Network-Segment-A] · 출발 IP 192.168.100.123 → 게이트웨이 192.168.100.1 (매우 긴 결과 텍스트 줄바꿈 확인용)'
             $form.Size = $form.MinimumSize; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 500
@@ -2026,6 +2090,7 @@ $form.Add_Shown({
             $menu.Show($form, (New-Object System.Drawing.Point((S 60), (S 60)))); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400
             $profItem = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.HasDropDownItems } | Select-Object -First 1)
             if ($profItem.Count -gt 0) { $profItem[0].Select(); $profItem[0].ShowDropDown(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400 }
+            Save-TrayState 'menu' @{ uiPixels = (Get-UiPixels 'menu') }
             Save-WindowShot $menu 'menu'
             if ($profItem.Count -gt 0) { Save-WindowShot $profItem[0].DropDown 'menusub' }
             $menu.Close(); [System.Windows.Forms.Application]::DoEvents()

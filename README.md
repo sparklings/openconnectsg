@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11%2FServer-blue.svg)]()
 [![Shell: PowerShell 5.1+](https://img.shields.io/badge/PowerShell-5.1%2B-blue.svg)]()
-[![Version: v1.2.1](https://img.shields.io/badge/Version-v1.2.1-green.svg)](CHANGELOG.md)
+[![Version: v1.2.2](https://img.shields.io/badge/Version-v1.2.2-green.svg)](CHANGELOG.md)
 
 ---
 
@@ -38,7 +38,7 @@
 | **icacls 접근 제어 가이드** | `icacls.exe`<br>`NTFS DACL` | [icacls 접근 제어 가이드](docs/icacls-technical-guide.md)<br>NTFS 보안 모델, 상속 완전 차단(/inheritance:r), Well-Known SID 하드닝 |
 | **Windows 이벤트 로그 (EVTX)** | `Application` 채널 / `OpenConnectSg` 소스<br>`OpenConnectSg.xml` Custom View | [EVTX 기술 가이드](docs/evtx-technical-guide.md)<br>텍스트 로그 폐지, 인메모리 스트림 드레이너, EventID 체계, XPath/WEF 운영 |
 | **장애 진단 및 트러블슈팅** | Windows 이벤트 뷰어 / `openconnectsg logs` | [장애 진단 및 문제 해결 가이드](docs/troubleshooting.md)<br>이벤트 로그 분석법, Wintun 어댑터 0x102 타임아웃 해결, 계정 잠금 대응 |
-| **버전 및 변경 이력** | 전체 프로젝트 리포지토리 | [변경 이력 (CHANGELOG.md)](CHANGELOG.md)<br>버전별(v0.1.0 ~ v1.2.1) 추가/수정/보안 패치 및 산출물 추적 |
+| **버전 및 변경 이력** | 전체 프로젝트 리포지토리 | [변경 이력 (CHANGELOG.md)](CHANGELOG.md)<br>버전별(v0.1.0 ~ v1.2.2) 추가/수정/보안 패치 및 산출물 추적 |
 
 ---
 
@@ -112,7 +112,7 @@ openconnectsg logs --level error   # Windows 이벤트 로그에서 오류 조�
 | `openconnectsg remove <p>` | `rm`, `delete` | 프로필 구성 삭제 및 Windows 서비스 영구 등록 해제 |
 | `openconnectsg upgrade [<p>]` | `update` | 최신 소스로 바이너리 업그레이드 및 버전 검증 (`--force` 지원) |
 | `openconnectsg uninstall [<s\>]` | `un`, `purge` | 도구 제거 (범위: `app` 앱 전용 삭제, `full` 전체 완전 삭제) |
-| `openconnectsg version` | `-v` | 현재 버전 및 시스템 정보 출력 (`1.2.1`) |
+| `openconnectsg version` | `-v` | 현재 버전 및 시스템 정보 출력 (`1.2.2`) |
 | `openconnectsg banner` | - | 웰컴 Slant ASCII Figlet 배너 출력 |
 | `openconnectsg help` | `-h` | CLI 도움말 및 배너 출력 |
 
@@ -120,7 +120,11 @@ openconnectsg logs --level error   # Windows 이벤트 로그에서 오류 조�
 
 ---
 
-## Latest Release Information (v1.2.1)
+## Latest Release Information (v1.2.2)
+
+* **트레이 UI 개선 ([#33](https://github.com/sparklings/openconnectsg/issues/33), [#34](https://github.com/sparklings/openconnectsg/issues/34))**: 다크 테마에서 비활성 버튼 글자 대비 개선, 네트워크 정보 영역이 일부만 그려지던 문제 수정(전체 다시 그리기, 프로필 변경 시 맨 위에서 시작), 트레이 메뉴 글자 세로 가운데 정렬, ✓ 대신 연결 색 동그라미(Colored-Dot) 표시.
+
+### 이전 릴리스 (v1.2.1)
 
 * **설치 자가 점검 ([#23](https://github.com/sparklings/openconnectsg/issues/23), [#27](https://github.com/sparklings/openconnectsg/issues/27))**: `openconnectsg version`이 *Install check* 줄로 누락 파일(CLI·트레이·북마크 라이브러리·아이콘)을 알려 주고, `upgrade`는 누락이 있으면 재설치하며, `bookmark`/`open`은 누락 시 `upgrade --force` 안내로 중단합니다. 트레이는 시작 시 레거시 `logs\` 폴더/NSSM 로그 값을 정리하고 누락 파일을 상태 표시줄에 알립니다.
 * **트레이 GUI 개선 ([#30](https://github.com/sparklings/openconnectsg/issues/30), [#31](https://github.com/sparklings/openconnectsg/issues/31), [#32](https://github.com/sparklings/openconnectsg/issues/32))**: 다크 테마의 목록 헤더·입력 컨트롤·스크롤 바, Windows 11 스타일 계단식 트레이 메뉴(프로필별 연결/해제 하위 메뉴), 메뉴 재구성 시 창 핸들이 누수되던 문제 수정.
