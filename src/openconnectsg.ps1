@@ -13,7 +13,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
-$script:Version = '1.0.6'
+$script:Version = '1.1.0'
 
 $programFiles = if ([string]::IsNullOrWhiteSpace($env:ProgramFiles)) { 'C:\Program Files' } else { $env:ProgramFiles }
 $ocRoot       = Join-Path $programFiles 'OpenConnect'
@@ -1147,6 +1147,8 @@ function Do-Upgrade {
     Copy-Item $srcPs1 $binDir -Force
     if (Test-Path $srcCmd)     { Copy-Item $srcCmd $binDir -Force }
     if (Test-Path $initPs1)    { Copy-Item $initPs1 $binDir -Force }
+    $bookmarksPs1 = Join-Path $srcBin 'openconnectsg-bookmarks.ps1'
+    if (Test-Path $bookmarksPs1) { Copy-Item $bookmarksPs1 $binDir -Force }   # host bookmarks module
     if (Test-Path $installPs1) { Copy-Item $installPs1 $binDir -Force }
     $trayPs1 = Join-Path $srcBin 'openconnectsg-tray.ps1'
     if (Test-Path $trayPs1)    { Copy-Item $trayPs1 $binDir -Force }
@@ -1518,6 +1520,8 @@ Usage:
   openconnectsg setup                     Add new profile via interactive wizard
   openconnectsg logs [<profile>] [--tail n] [--level error|warn] [--gui] [--raw]  Show Windows Event Log entries
   openconnectsg tray                      Open the tray GUI (connect/disconnect, network view)
+  openconnectsg bookmark <list|add|edit|remove|show> Manage host bookmarks (alias: bm; see 'bookmark help')
+  openconnectsg open <bookmark> [--no-connect] [--dry-run]  Connect the mapped VPN and start SSH/Web/RDP client
   openconnectsg alias <profile> <alias>   Assign friendly alias to profile
   openconnectsg default <profile>         Set default profile
   openconnectsg remove <profile>          Remove profile and unregister Windows service
@@ -1528,7 +1532,7 @@ Usage:
   openconnectsg help                      Display this help screen
 
 Aliases:
-  ls -> list, up/start -> connect, down/stop -> disconnect, gui -> tray, log -> logs, add -> setup, rm -> remove, un/purge -> uninstall, update -> upgrade
+  ls -> list, up/start -> connect, down/stop -> disconnect, gui -> tray, log -> logs, add -> setup, rm -> remove, un/purge -> uninstall, update -> upgrade, bm -> bookmark
 
 Identifier:
   <profile> = Index (#) | Alias | Account name | Service name substring
@@ -1536,6 +1540,11 @@ Identifier:
 '@
   Write-Host $usage
 }
+
+# --- Host bookmarks module (functions only) ---
+$bookmarksLib = Join-Path $PSScriptRoot 'openconnectsg-bookmarks.ps1'
+if (-not (Test-Path $bookmarksLib)) { $bookmarksLib = Join-Path $binDir 'openconnectsg-bookmarks.ps1' }
+if (Test-Path $bookmarksLib) { . $bookmarksLib }
 
 # --- Entry point dispatch ---
 $action = if ($args.Count -ge 1) { [string]$args[0] } else { 'list' }
@@ -1572,6 +1581,10 @@ try {
     'un'           { $exitCode = Do-Uninstall  $a1 }
     'purge'        { $exitCode = Do-Uninstall  $a1 }
     'service-run'  { Do-ServiceRun $a1 } # Daemon runner invoked by Windows Service
+    'bookmark'     { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
+    'bookmarks'    { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
+    'bm'           { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
+    'open'         { $exitCode = Do-Bookmark (@('open') + @($args | Select-Object -Skip 1)) }
     'tray'         { $exitCode = Do-Tray }
     'gui'          { $exitCode = Do-Tray }
     'version'      { Show-Version }

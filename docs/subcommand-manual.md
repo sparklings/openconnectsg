@@ -442,7 +442,7 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
       /_/                                                           /____/   
    ==============================================================================
-    OpenConnectSg :: System Upgrade & Maintenance (v1.0.6)
+    OpenConnectSg :: System Upgrade & Maintenance (v1.1.0)
    ==============================================================================
 
    [Step 1/3] Fetching latest release package...
@@ -455,11 +455,11 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
    [Step 2/3] Deploying updated binaries...
 
      Target Directory  : C:\Program Files\OpenConnect\bin
-     Target Version    : openconnectsg 1.0.6 (Current: 1.0.5)
+     Target Version    : openconnectsg 1.1.0 (Current: 1.0.6)
      Status            : Already up to date. No upgrade required.
 
    ==============================================================================
-    Already up to date! (openconnectsg 1.0.6)
+    Already up to date! (openconnectsg 1.1.0)
     No changes were made to binaries or active background services.
    ==============================================================================
   ```
@@ -485,10 +485,10 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
       /_/                                                           /____/   
    ==============================================================================
-    OpenConnectSg :: System & Version Information (v1.0.6)
+    OpenConnectSg :: System & Version Information (v1.1.0)
    ==============================================================================
 
-    Version       : openconnectsg 1.0.6
+    Version       : openconnectsg 1.1.0
     Binary Path   : C:\Program Files\OpenConnect\bin
     Profiles Path : C:\Program Files\OpenConnect\profiles
     Repository    : https://github.com/sparklings/openconnectsg
@@ -552,3 +552,75 @@ openconnectsg logs [<profile>] [--tail <n>] [--level error|warn] [--raw] [--gui]
 ```
 
 심각도별 색상: `ERROR`=Red, `WARN`=Yellow, `INFO`=Green. EventID 체계는 [EVTX 기술 가이드](evtx-technical-guide.md)를 참조하십시오.
+
+
+---
+
+### 3.15. `bookmark` / `bm` / `open` (Host Bookmarks)
+
+접속 대상 호스트(SSH/HTTP(S)/RDP)를 VPN 프로필에 매핑해 두고 한 번에 실행합니다. 북마크에는 **비밀번호·토큰을 저장하지 않으며** (`password`/`token` 계열 키는 거부), SSH 키·브라우저·Windows 자격 증명 관리자에 인증을 위임합니다.
+
+```powershell
+openconnectsg bookmark list [--tag <tag>]            # 별칭: ls (인자 없이 bm 만 입력해도 목록)
+openconnectsg bookmark add  [옵션]                   # -Name 이 없으면 대화형 마법사
+openconnectsg bookmark edit <name|id> [옵션]         # 옵션이 없으면 현재값을 기본값으로 하는 대화형 편집
+openconnectsg bookmark remove <name|id> [-Force]     # 별칭: rm, delete. 기본은 [y/N] 확인
+openconnectsg bookmark show <name|id>                # 상세 + 매핑된 VPN 상태 + 실행 명령
+openconnectsg open <name|id> [--no-connect] [--dry-run] [--no-check] [--yes]
+```
+
+`bm` 은 `bookmark` 의 별칭이고, `bookmark open` 은 `open` 과 같습니다. `--file <path>` 로 저장 파일을 지정할 수 있습니다.
+
+| 추가/수정 옵션 | 설명 |
+|---|---|
+| `-Name` / `-Host` | 이름(1~64자), 호스트명 또는 IP |
+| `-Proto` | `ssh` \| `http` \| `https` \| `rdp` |
+| `-Port` | 1~65535 (생략 시 22/80/443/3389) |
+| `-Vpn` | 매핑할 VPN 프로필(이름 또는 별칭, 등록된 프로필만 허용) |
+| `-User` | SSH 계정 (`user@host`) |
+| `-Path` | http/https URL 경로 (`/`로 시작) |
+| `-Key` | SSH 개인키 파일 경로 (`ssh -i`) |
+| `-Desc` / `-Tags a,b` | 설명, 태그 |
+| `-Timeout` | VPN 연결 대기 시간(초, 기본 30) |
+| `-AutoConnect` / `-NoAutoConnect` | 미연결 시 VPN 자동 연결 여부 (기본 true) |
+
+**저장 위치(우선순위)**: `--file` > `OCSG_BOOKMARKS_FILE` > `%LOCALAPPDATA%\OpenConnectSg\bookmarks.json` > `%ProgramData%\OpenConnectSg\bookmarks.json` > `%ProgramFiles%\OpenConnectSg\bookmarks.json`. 읽기는 처음 존재하는 파일을 사용하고, 쓰기는 항상 사용자 저장소(`%LOCALAPPDATA%`)에 합니다(copy-on-write). 파일은 UTF-8(BOM 없음) 평문 JSON입니다.
+
+**종료 코드**: `0` 성공, `1` 실행 오류(검증 실패, 대상 없음 등), `2` 사용법 오류(알 수 없는 하위 명령/옵션, 인자 누락).
+
+**출력 예시 (`bm list`)**
+
+```text
+ ==============================================================================
+  OpenConnectSg :: Bookmarks (2)
+ ==============================================================================
+  ID           NAME           TARGET               PROTO VPN            AUTO
+ ------------------------------------------------------------------------------
+  bm-prod-web  Prod Web 01    10.20.1.15:22        ssh   seoul          yes
+  bm-wiki      Wiki           wiki.corp:443        https corp           no
+ ------------------------------------------------------------------------------
+  Store: C:\Users\me\AppData\Local\OpenConnectSg\bookmarks.json
+ ==============================================================================
+```
+
+#### `open` 동작 순서와 옵션
+
+1. **터널 상태 확인**: 매핑된 VPN 서비스가 `Running` 이고 터널 어댑터(`OpenConnect Tunnel`)가 올라와 있으면 `Connected` 로 보고 즉시 3단계로 진행합니다(재연결 없음).
+2. **자동 연결** (`autoConnect=true` 이고 `--no-connect` 가 없을 때): 일반 사용자 세션이면 `connect` 단계만 UAC로 승격(숨김 창)하고 클라이언트는 승격하지 않은 채로 실행합니다. 다른 VPN이 연결되어 있으면 단일 터널 정책에 따라 전환 여부를 `[y/N]` 로 묻습니다(`--yes` 로 생략). 이후 `connectTimeout`(초) 동안 `Connected` 를 기다리며, 초과하면 원인 안내와 함께 종료 코드 1로 끝납니다.
+3. **도달 가능성 점검**: 대상 `host:port` 로 TCP 연결을 시도합니다(`--no-check` 로 생략). 실패하면 원인(호스트 다운, 방화벽, 스플릿 터널 라우트 미전달, 잘못된 포트)을 안내하고 클라이언트를 실행하지 않습니다.
+4. **클라이언트 실행**:
+
+| 프로토콜 | 실행 |
+|---|---|
+| `ssh` | Windows Terminal이 있으면 `wt.exe new-tab --title <name> ssh -p <port> [-i <key>] [user@]host`, 없으면 `ssh.exe -p <port> ...` |
+| `http` / `https` | 기본 브라우저로 `scheme://host[:port][path]` (기본 포트는 생략) |
+| `rdp` | `mstsc.exe /v:host:port` |
+
+| 옵션 | 설명 |
+|---|---|
+| `--no-connect` | VPN이 연결되어 있지 않으면 연결을 시도하지 않고 종료 코드 1로 중단 (`autoConnect=false` 인 북마크도 동일) |
+| `--dry-run` | 아무것도 연결/실행하지 않고 상태와 단계별 계획(실행될 명령 포함)만 출력 |
+| `--no-check` | TCP 도달 가능성 점검 생략 |
+| `--yes` | 단일 터널 전환 확인 생략 |
+
+비밀번호는 북마크에 저장하지 않습니다. SSH는 키(`-Key`) 또는 ssh-agent, 웹/RDP는 브라우저와 Windows 자격 증명 관리자에 인증을 위임합니다.
