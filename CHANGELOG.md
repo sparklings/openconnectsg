@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Residency check**: `OCSG_TRAY_SOAK=<cycles>` test hook plus `tests\tools\Measure-TrayResidency.ps1` (accelerated soak: view switches, list/menu/report rebuilds, theme changes, hide/show, manager dialog; handle / GDI / USER / memory early-vs-late growth with limits). A short soak runs in the test suite; `-ProcessId` mode samples a real tray for long runs (e.g. 24 h).
 - **Network change recovery**: tests for the stateless state derivation (adapter gone while the service runs = Connecting, restart = Connecting, never Error; returns to Connected).
 
+### Changed / Fixed (CLI output and tray dark theme)
+- **`help`** ([#28](https://github.com/sparklings/openconnectsg/issues/28)): a usage command that reaches into the description column moves its description to the next line (aligned at column 42); long descriptions and the `Aliases:` line wrap at the console width (120 columns when redirected).
+- **Banner** ([#29](https://github.com/sparklings/openconnectsg/issues/29)): the `=` rules follow the title length (minimum 78), so the closing `)` no longer sticks out; the logo keeps its backtick. Same fix in the installer banner.
+- **Tray list headers** ([#30](https://github.com/sparklings/openconnectsg/issues/30)): column headers (and rows / selection) are drawn in the palette colours instead of the white native header; the last column fills the free width. Applies to the profile list, bookmark list and bookmark manager.
+- **Tray dark inputs and scroll bars** ([#31](https://github.com/sparklings/openconnectsg/issues/31)): combo boxes, check boxes, the connect-wait field (now a digits-only text box) and all scroll bars follow the dark theme (process dark-mode opt-in + `DarkMode_Explorer`/`ScrollBar` themes). The network report is a read-only multiline `TextBox` (vertical scroll bar, word wrap) instead of a `RichTextBox`, whose scroll bars stay white.
+
 ---
 
 ## [1.2.0] - 2026-12-08

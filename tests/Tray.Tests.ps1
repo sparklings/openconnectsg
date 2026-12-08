@@ -195,9 +195,13 @@ Describe 'Tray design rules (FR-06 ~ FR-09)' {
   It 'never clears the profile list on refresh (diff update only)' {
     $script:trayText | Should Not Match '\$lv\.Items\.Clear\(\)'
   }
-  It 'preserves report scroll position with EM_GETSCROLLPOS / EM_SETSCROLLPOS' {
-    $script:trayText | Should Match '0x4DD'
-    $script:trayText | Should Match '0x4DE'
+  It 'preserves the report scroll position (first visible line via EM_GETFIRSTVISIBLELINE, restored with EM_LINESCROLL)' {
+    $script:trayText | Should Match '0xCE'
+    $script:trayText | Should Match '0xB6'
+  }
+  It 'uses a plain TextBox (not a RichTextBox) for the report so its scroll bars can follow the dark theme' {
+    $script:trayText | Should Match '\$txt = New-Object System\.Windows\.Forms\.TextBox'
+    $script:trayText | Should Not Match 'New-Object System\.Windows\.Forms\.RichTextBox'
   }
   It 'reads the CLI output file with FileShare.ReadWrite' {
     $script:trayText | Should Match 'FileShare\]::ReadWrite'
@@ -370,6 +374,12 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
           $st | Should Not BeNullOrEmpty
           (@($st.layoutIssues) -join ' ; ') | Should BeNullOrEmpty
         }
+        # Column headers are drawn in the palette colour (the native header stays white in the dark theme)
+        $pnl = if ($th -eq 'dark') { '#272727' } else { '#F9F9F9' }
+        $b.headerPixels.profiles.left | Should Be $pnl
+        $b.headerPixels.profiles.right | Should Be $pnl
+        $b.headerPixels.bookmarks.left | Should Be $pnl
+        $b.headerPixels.bookmarks.right | Should Be $pnl
         # Editor: protocol change sets the default port and enables the matching fields
         $e = $r.State['editor']
         $e.editorProtocols | Should Be 'ssh,http,https,rdp'
@@ -377,6 +387,13 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         $e.editorPathEnabled | Should Be $true
         $e.editorKeyEnabled | Should Be $false
         $e.editorVpnItems | Should Be 1
+        # Native inputs follow the theme (combo boxes dark, no white spin button, flat dark check boxes)
+        $inp = if ($th -eq 'dark') { '#1C1C1C' } else { '#FFFFFF' }
+        $e.editorProtoBack | Should Be $inp
+        $e.editorVpnBack | Should Be $inp
+        $e.editorTimeoutType | Should Be 'TextBox'
+        $e.editorAutoFlat | Should Be $(if ($th -eq 'dark') { 'Flat' } else { 'Standard' })
+        $e.mainAutoFlat | Should Be $(if ($th -eq 'dark') { 'Flat' } else { 'Standard' })
         # Scripted add + edit through the real dialogs reached bookmarks.json
         $added = @($r.Store | Where-Object { $_.name -eq 'Selftest Renamed' })
         $added.Count | Should Be 1
