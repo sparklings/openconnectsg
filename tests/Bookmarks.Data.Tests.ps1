@@ -228,6 +228,27 @@ Describe 'Save-Bookmarks / Get-Bookmarks (round trip)' {
     $back[1].connectTimeout | Should Be 15
   }
 
+  It 'waits for a briefly locked target file and then saves (no data loss, no temp files left)' {
+    $ok = Complete-BookmarkRecord (New-Rec @{ name = 'Locked' })
+    [void](Save-Bookmarks @($ok) -File $f)
+    $marker = "$f.locked"
+    $job = Start-Job -ArgumentList $f, $marker -ScriptBlock {
+      param($p, $m)
+      $fs = [System.IO.File]::Open($p, 'Open', 'Read', 'None')
+      Set-Content $m 'x'
+      Start-Sleep -Milliseconds 700
+      $fs.Close()
+    }
+    try {
+      $n = 0
+      while (-not (Test-Path $marker) -and $n -lt 100) { Start-Sleep -Milliseconds 100; $n++ }
+      $two = Complete-BookmarkRecord (New-Rec @{ name = 'Second' }) @($ok.id)
+      [void](Save-Bookmarks @($ok, $two) -File $f)
+    } finally { [void](Wait-Job $job -Timeout 20); Remove-Job $job -Force; Remove-Item $marker -ErrorAction SilentlyContinue }
+    @(Get-Bookmarks -File $f).Count | Should Be 2
+    @(Get-ChildItem (Split-Path $f) -Filter ((Split-Path $f -Leaf) + '.tmp-*')).Count | Should Be 0
+  }
+
   It 'writes an empty list as []' {
     [void](Save-Bookmarks @() -File $f)
     @(Get-Bookmarks -File $f).Count | Should Be 0

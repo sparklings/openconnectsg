@@ -202,7 +202,21 @@ function Save-Bookmarks {
   $json = if ($objs.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $objs -Depth 5 }
   $tmp = "$path.tmp-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
   [System.IO.File]::WriteAllText($tmp, $json + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
-  if (Test-Path -LiteralPath $path) { [System.IO.File]::Replace($tmp, $path, [NullString]::Value) } else { [System.IO.File]::Move($tmp, $path) }
+  # The target may be locked for a moment (virus scanner, indexer, another reader): retry the atomic swap briefly.
+  $done = $false; $lastError = $null
+  for ($try = 1; $try -le 10 -and -not $done; $try++) {
+    try {
+      if (Test-Path -LiteralPath $path) { [System.IO.File]::Replace($tmp, $path, [NullString]::Value) } else { [System.IO.File]::Move($tmp, $path) }
+      $done = $true
+    } catch {
+      $lastError = $_.Exception.Message
+      Start-Sleep -Milliseconds (50 * $try)
+    }
+  }
+  if (-not $done) {
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    throw "Could not write the bookmark file '$path': $lastError"
+  }
   return $path
 }
 
