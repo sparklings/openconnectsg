@@ -253,7 +253,7 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   ```
 - **주요 기능**:
   - 알림 영역 트레이 아이콘 색상으로 터널 연결 상태 실시간 표시 (초록=연결됨, 노랑=연결 중, 회색=연결 끊김)
-  - 메인 UI 창 및 트레이 우클릭 컨텍스트 메뉴에서 원클릭 프로필 연결/해제 제어
+  - 메인 UI 창 및 트레이 우클릭 컨텍스트 메뉴(프로필별 하위 메뉴 ▸ 연결 / 연결 해제)에서 프로필 연결/해제 제어
   - 창 닫기(`X`) 클릭 시 백그라운드 트레이로 안전하게 최소화 (Close-to-tray)
   - **네트워크 경로 분석**: 물리 Egress 어댑터(Wi-Fi SSID, 로컬 IP, 게이트웨이), VPN 가상 IP/DNS, Full vs Split 터널 판별
   - **대역 계층도(Route Hierarchy View)**: 사설 및 공인 CIDR 대역을 트리 형태로 그룹화하여 시각화
@@ -448,7 +448,7 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
       /_/                                                           /____/   
    ==============================================================================
-    OpenConnectSg :: System Upgrade & Maintenance (v1.2.0)
+    OpenConnectSg :: System Upgrade & Maintenance (v1.2.1)
    ==============================================================================
 
    [Step 1/3] Fetching latest release package...
@@ -461,11 +461,11 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
    [Step 2/3] Deploying updated binaries...
 
      Target Directory  : C:\Program Files\OpenConnect\bin
-     Target Version    : openconnectsg 1.2.0 (Current: 1.1.0)
+     Target Version    : openconnectsg 1.2.1 (Current: 1.2.0)
      Status            : Already up to date. No upgrade required.
 
    ==============================================================================
-    Already up to date! (openconnectsg 1.2.0)
+    Already up to date! (openconnectsg 1.2.1)
     No changes were made to binaries or active background services.
    ==============================================================================
   ```
@@ -491,10 +491,10 @@ Windows 시스템 트레이(알림 영역)에 상주하는 WinForms GUI 도구�
   \____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  
       /_/                                                           /____/   
    ==============================================================================
-    OpenConnectSg :: System & Version Information (v1.2.0)
+    OpenConnectSg :: System & Version Information (v1.2.1)
    ==============================================================================
 
-    Version       : openconnectsg 1.2.0
+    Version       : openconnectsg 1.2.1
     Binary Path   : C:\Program Files\OpenConnect\bin
     Profiles Path : C:\Program Files\OpenConnect\profiles
     Repository    : https://github.com/sparklings/openconnectsg

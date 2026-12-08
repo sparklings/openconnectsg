@@ -99,7 +99,7 @@ nssm install $serviceName "powershell.exe" `
 ```
 C:\Program Files\OpenConnect\
 ├── bin\                                  # 바이너리 및 실행 스크립트
-│   ├── openconnectsg.ps1                # 메인 CLI 디스패처 및 데몬 러너 (v1.2.0)
+│   ├── openconnectsg.ps1                # 메인 CLI 디스패처 및 데몬 러너 (v1.2.1)
 │   ├── openconnectsg-bookmarks.ps1      # 호스트 북마크 모듈 (데이터 레이어, CLI, 실행 엔진; bookmarks.json 은 별도 위치)
 │   ├── openconnectsg-tray.ps1           # WinForms 시스템 트레이 GUI 및 라우트 뷰어
 │   ├── icons\                           # 트레이/창 상태 아이콘 (ocsg-<state>.ico, 멀티 해상도)
@@ -152,3 +152,99 @@ flowchart LR
 
 ### Legacy Migration
 기존 설치의 NSSM `AppStdout` / `AppStderr` / `AppRotateFiles` / `AppRotateBytes` 레지스트리 값과 `logs` 디렉터리는 `connect`, `service-run`, `upgrade` 시 `Invoke-LogMigration` 이 자동 제거합니다.
+
+---
+
+## 6. Host Bookmark Architecture (v1.1.0+ / Tray v1.2.0+)
+
+호스트 북마크(`openconnectsg-bookmarks.ps1`)는 접속 대상(SSH/HTTP(S)/RDP)을 VPN 프로필에 매핑하고, 필요 시 터널을 연결한 뒤 클라이언트를 실행하는 모듈입니다. CLI와 트레이 GUI가 **동일한 모듈(검증·저장·실행 엔진)** 을 공유하므로 입력 규칙과 저장 형식이 항상 일치합니다.
+
+### 6.1 Module Layers
+
+| 계층 | 주요 함수 | 역할 |
+|---|---|---|
+| **A. 데이터** (#6) | `Resolve-BookmarkFile`, `Get-Bookmarks`, `Save-Bookmarks`, `Test-BookmarkRecord`, `Find-Bookmark` | 저장소 경로 해석, 엄격한 검증(필드 화이트리스트, 비밀 키 거부, 정규식), 원자적 저장 |
+| **B. CLI** (#7) | `Do-Bookmark`, `ConvertFrom-BookmarkArgs`, `Read-BookmarkWizard`, `Show-BookmarkList/Detail` | `bookmark`/`bm` 하위 명령, 대화형 마법사, 고정폭 TUI 출력, 종료 코드(0/1/2) |
+| **C. 실행 엔진** (#8) | `Do-BookmarkOpen`, `Get-ProfileTunnelState`, `Test-TcpPort`, `Start-BookmarkClient` | 터널 확인 → 자동 연결 → 도달성 점검 → 클라이언트 실행 (모든 외부 의존성 주입 가능) |
+| **D. 트레이 GUI** (#9) | `Update-BookmarkData`, `Open-Bookmark`, `Show-BookmarkManager`, `Add-BookmarkMenu` | 북마크 보기/Quick Connect/관리 창/트레이 메뉴 (표시·편집만 담당, 실행은 CLI에 위임) |
+
+### 6.2 Dispatch Pipeline (`open`)
+
+```mermaid
+flowchart TD
+    Cmd["openconnectsg open &lt;북마크&gt;<br/>또는 트레이 Quick Connect"] --> Disp["openconnectsg.ps1 디스패처<br/><code>bookmark | bookmarks | bm | open</code>"]
+    Disp --> Do["Do-Bookmark ➔ Do-BookmarkOpen"]
+    Do --> Find["Get-Bookmarks / Find-Bookmark<br/>(이름·id 조회, 검증)"]
+    Find --> Tun{"Get-ProfileTunnelState<br/>서비스 Running + 터널 어댑터 Up?"}
+    Tun -- "Connected" --> Reach
+    Tun -- "미연결" --> Auto{"autoConnect &amp;&amp;<br/>--no-connect 아님?"}
+    Auto -- "아니오" --> Stop1["종료 코드 1<br/>(VPN 미연결 안내)"]
+    Auto -- "예" --> Single{"다른 VPN 연결 중?<br/>(단일 터널 정책)"}
+    Single -- "예" --> Ask["전환 확인 [y/N]<br/>(--yes 로 생략)"]
+    Ask -- "거부" --> Stop2["취소, 기존 터널 유지"]
+    Ask -- "승인" --> Conn
+    Single -- "아니오" --> Conn["Invoke-BookmarkVpnConnect<br/>(일반 세션은 connect 단계만 UAC 승격)"]
+    Conn --> Wait["connectTimeout 동안 Connected 대기"]
+    Wait -- "초과" --> Stop3["종료 코드 1 (원인 안내)"]
+    Wait -- "연결됨" --> Reach
+    Reach{"Test-TcpPort host:port<br/>(--no-check 시 생략)"} -- "실패" --> Stop4["종료 코드 1<br/>(호스트 다운/방화벽/라우트 미전달)"]
+    Reach -- "성공" --> Launch["Start-BookmarkClient"]
+    Launch --> SSH["ssh: wt.exe new-tab … ssh / ssh.exe"]
+    Launch --> Web["http(s): 기본 브라우저(explorer.exe)"]
+    Launch --> RDP["rdp: mstsc.exe /v:host:port"]
+```
+
+`Do-BookmarkOpen` 은 `IsAdmin`, `GetProfiles`, `GetTunnelState`, `Connect`, `TestPort`, `Launch`, `Confirm`, `Sleep` 을 인자로 주입받으므로, 테스트에서는 실제 VPN·프로세스를 건드리지 않고 모든 분기를 검증합니다.
+
+### 6.3 Tray GUI Layout
+
+```mermaid
+flowchart TB
+    subgraph Form ["Status 창 (WinForms, 시스템 DPI 스케일 S())"]
+        direction TB
+        Toggle["보기 전환 (RadioButton 버튼)<br/>VPN 프로필 | 호스트 북마크 &nbsp;·&nbsp; Ctrl+B"]
+        subgraph Split ["SplitContainer"]
+            direction LR
+            subgraph Left ["왼쪽: 목록 패널 (listHost)"]
+                LvP["프로필 ListView<br/>(Connect / Disconnect)"]
+                LvB["북마크 ListView<br/>상태·이름·대상·종류·VPN<br/>(Enter/더블클릭 = Quick Connect)"]
+                BtnB["Quick Connect · 북마크 관리"]
+            end
+            subgraph Right ["오른쪽: Network &amp; Route Inspector"]
+                Net["Egress / VPN 어댑터, Full·Split 판별"]
+                Route["경로 트리 (Private / Public)"]
+            end
+        end
+        Strip["StatusStrip (상태 메시지)"]
+    end
+    Menu["트레이 컨텍스트 메뉴<br/>북마크 ▸ [VPN 프로필] ▸ 항목"]
+```
+
+| 동작 | 처리 경로 |
+|---|---|
+| 목록 갱신 | 500 ms 타이머 → `Update-All` → `Update-BookmarkData`(파일 시그니처가 바뀐 경우에만 재로드) → `Sync-BookmarkList`(ListView 차분 갱신) |
+| 상태(●) 표시 | `Start-BookmarkHealthCheck` 가 **연결된 VPN** 의 대상 포트에 비동기 `TcpClient` 점검(타이머 틱에서 `Update-BookmarkHealth` 가 결과 수거). UI 스레드를 막지 않음 |
+| Quick Connect | 다른 VPN 연결 시 MessageBox 로 전환 확인 후 `Invoke-Cli open <id> --yes` 잡으로 실행. 트레이는 관리자 권한이므로 CLI가 추가 UAC 없이 연결·실행 |
+| 관리 창 | `Show-BookmarkManager`/`Show-BookmarkEditor` 가 CLI와 동일한 `Test-BookmarkRecord`·`Save-Bookmarks` 를 호출 (id 보존, 중복 이름 거부) |
+
+### 6.4 Storage Design (`bookmarks.json`)
+
+북마크 저장소는 **사용자 권한으로 쓰기 가능한 `%LOCALAPPDATA%`** 를 기본으로 하여, 관리자 권한 없이도 북마크를 편집할 수 있고 사용자 간 격리됩니다. 시스템 공용 위치는 읽기 전용 기본값 배포용입니다.
+
+```mermaid
+flowchart LR
+    subgraph Resolve ["Resolve-BookmarkFile (우선순위)"]
+        direction TB
+        P1["1. --file &lt;path&gt;"] --> P2["2. OCSG_BOOKMARKS_FILE"] --> P3["3. %LOCALAPPDATA%\OpenConnectSg\bookmarks.json"] --> P4["4. %ProgramData%\OpenConnectSg\bookmarks.json"] --> P5["5. %ProgramFiles%\OpenConnectSg\bookmarks.json"]
+    end
+    Resolve -->|"읽기: 처음 존재하는 파일"| Get["Get-Bookmarks"]
+    Save["Save-Bookmarks"] -->|"쓰기: 항상 사용자 저장소 (copy-on-write)"| User["%LOCALAPPDATA%\OpenConnectSg\bookmarks.json"]
+```
+
+| 항목 | 설계 |
+|---|---|
+| **격리** | `%LOCALAPPDATA%` 는 사용자 프로필 ACL(해당 사용자·SYSTEM·Administrators)로 보호됩니다. 공용 위치(`ProgramData`/`ProgramFiles`)는 읽기 전용 기본값으로만 사용하고 쓰지 않습니다 |
+| **원자적 저장** | 같은 폴더의 임시 파일에 쓴 뒤 `[IO.File]::Replace`(최초는 Move)로 교체. 파일 잠금 시 최대 10회 백오프 재시도, 실패 시 임시 파일을 정리하고 명확한 오류를 던집니다 |
+| **형식** | UTF-8(BOM 없음) 평문 JSON. 알 수 없는 필드와 `password`/`token` 계열 키는 거부 |
+| **비밀 정보** | 저장하지 않습니다. 인증은 SSH 키/ssh-agent, 브라우저, Windows 자격 증명 관리자에 위임 |
+| **검증** | host/user/path/key 정규식, 포트 범위, 이름·id 중복 금지, VPN 매핑은 등록된 프로필만 허용 |

@@ -7,12 +7,12 @@ Add-Type -AssemblyName System.Windows.Forms
 
 $script:root = Get-OcsRepoRoot
 $script:tray = Join-Path $script:root 'src\openconnectsg-tray.ps1'
-foreach ($fn in 'Get-StateText', 'Read-SharedText', 'Get-ListRowValues', 'Test-LightTheme', 'Get-ThemePalette', 'Get-StateColor', 'Get-OverallState') {
+foreach ($fn in 'Get-StateText', 'Read-SharedText', 'Get-ListRowValues', 'Test-LightTheme', 'Get-ThemePalette', 'Get-StateColor', 'Get-OverallState', 'Get-ConnState', 'Get-TrayInstallIssues', 'Clear-LegacyLogs') {
   . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:tray -Name $fn)))
 }
 $script:trayText = Get-Content -Raw $script:tray
 . (Join-Path $script:root 'src\openconnectsg-bookmarks.ps1')
-foreach ($fn in 'Get-BookmarkKindText', 'Get-BookmarkHealth', 'Get-BookmarkRowValues', 'Get-BookmarkGroups', 'New-BookmarkFromFields') {
+foreach ($fn in 'Get-BookmarkKindText', 'Get-BookmarkHealth', 'Get-BookmarkRowValues', 'Get-BookmarkGroups', 'New-BookmarkFromFields', 'Get-LayoutIssues') {
   . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:tray -Name $fn)))
 }
 
@@ -28,6 +28,67 @@ Describe 'Tray helpers: Get-OverallState' {
   }
   It 'Disconnected otherwise (also for an empty list)' {
     Get-OverallState @() $false | Should Be 'Disconnected'
+  }
+}
+
+Describe 'Tray state recovery across network changes (Get-ConnState is stateless polling)' {
+  # The tray derives its state from the service + tunnel adapter on every tick, so a gateway blip, Wi-Fi switch or
+  # resume from sleep needs no event handling: the next tick shows the real state again.
+  $script:adapterUp = $true
+  function Get-TunnelAdapter($p) { if ($script:adapterUp) { return [pscustomobject]@{ Name = 'OpenConnect Tunnel' } } else { return $null } }
+  $svc = { param($status) [pscustomobject]@{ Name = 'openconnect_t_vpn1'; SvcStatus = $status } }
+  It 'running service + tunnel adapter = Connected' {
+    $script:adapterUp = $true
+    Get-ConnState (& $svc 'Running') | Should Be 'Connected'
+  }
+  It 'adapter disappears while the service keeps running (gateway blip / Wi-Fi switch) = Connecting, not Disconnected' {
+    $script:adapterUp = $false
+    Get-ConnState (& $svc 'Running') | Should Be 'Connecting'
+  }
+  It 'service restarting (StartPending / StopPending) = Connecting' {
+    Get-ConnState (& $svc 'StartPending') | Should Be 'Connecting'
+    Get-ConnState (& $svc 'StopPending') | Should Be 'Connecting'
+  }
+  It 'service stopped = Disconnected' {
+    Get-ConnState (& $svc 'Stopped') | Should Be 'Disconnected'
+  }
+  It 'full blip sequence ends back at Connected without ever reporting Error' {
+    $seen = @()
+    foreach ($step in @(@('Running', $true), @('Running', $false), @('StartPending', $false), @('Running', $false), @('Running', $true))) {
+      $script:adapterUp = $step[1]
+      $st = Get-ConnState (& $svc $step[0])
+      $seen += $st
+      (Get-OverallState @([pscustomobject]@{ State = $st }) $false) | Should Not Be 'Error'
+    }
+    ($seen -join ',') | Should Be 'Connected,Connecting,Connecting,Connecting,Connected'
+  }
+}
+
+Describe 'Tray self-check at start (#23 / #27)' {
+  It 'Get-TrayInstallIssues lists the same files as the CLI check' {
+    . ([scriptblock]::Create((Get-OcsFunctionText -Path (Join-Path $script:root 'src\openconnectsg.ps1') -Name 'Get-InstallIssues')))
+    $d = Join-Path ([System.IO.Path]::GetTempPath()) ('ocs-ti-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $d | Out-Null
+    try {
+      (@(Get-TrayInstallIssues $d) -join '|') | Should Be (@(Get-InstallIssues $d) -join '|')
+      @(Get-TrayInstallIssues $d).Count | Should BeGreaterThan 5
+      @(Get-TrayInstallIssues (Join-Path $script:root 'src')).Count | Should Be 0
+    } finally { Remove-Item -LiteralPath $d -Recurse -Force }
+  }
+  It 'Clear-LegacyLogs removes the legacy logs folder, is idempotent and leaves other files' {
+    $d = Join-Path ([System.IO.Path]::GetTempPath()) ('ocs-ll-' + [guid]::NewGuid().ToString('N') + '_notaservice')
+    New-Item -ItemType Directory -Path (Join-Path $d 'logs') -Force | Out-Null
+    Set-Content (Join-Path $d 'logs\out.log') 'x'; Set-Content (Join-Path $d 'openconnect.conf') 'server=x'
+    try {
+      (@(Clear-LegacyLogs $d) -join ',') | Should Be 'logs'
+      Test-Path (Join-Path $d 'logs') | Should Be $false
+      Test-Path (Join-Path $d 'openconnect.conf') | Should Be $true
+      @(Clear-LegacyLogs $d).Count | Should Be 0
+    } finally { Remove-Item -LiteralPath $d -Recurse -Force }
+  }
+  It 'the tray runs the check and the cleanup at start and shows missing files in the status bar' {
+    $script:trayText | Should Match 'Invoke-StartupSelfCheck'
+    $script:trayText | Should Match 'Get-TrayInstallIssues \$PSScriptRoot'
+    $script:trayText | Should Match '\$lblStatus\.Text = \$script:installIssue'
   }
 }
 
@@ -162,9 +223,13 @@ Describe 'Tray design rules (FR-06 ~ FR-09)' {
   It 'never clears the profile list on refresh (diff update only)' {
     $script:trayText | Should Not Match '\$lv\.Items\.Clear\(\)'
   }
-  It 'preserves report scroll position with EM_GETSCROLLPOS / EM_SETSCROLLPOS' {
-    $script:trayText | Should Match '0x4DD'
-    $script:trayText | Should Match '0x4DE'
+  It 'preserves the report scroll position (first visible line via EM_GETFIRSTVISIBLELINE, restored with EM_LINESCROLL)' {
+    $script:trayText | Should Match '0xCE'
+    $script:trayText | Should Match '0xB6'
+  }
+  It 'uses a plain TextBox (not a RichTextBox) for the report so its scroll bars can follow the dark theme' {
+    $script:trayText | Should Match '\$txt = New-Object System\.Windows\.Forms\.TextBox'
+    $script:trayText | Should Not Match 'New-Object System\.Windows\.Forms\.RichTextBox'
   }
   It 'reads the CLI output file with FileShare.ReadWrite' {
     $script:trayText | Should Match 'FileShare\]::ReadWrite'
@@ -229,6 +294,54 @@ Describe 'Tray icon assets (src\icons)' {
   }
 }
 
+Describe 'Tray layout audit (Get-LayoutIssues) detects what it claims to' {
+  $mk = {
+    $f = New-Object System.Windows.Forms.Form
+    $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(-3000, -3000); $f.ShowInTaskbar = $false
+    $f.ClientSize = New-Object System.Drawing.Size(300, 200)
+    return $f
+  }
+  It 'reports nothing for a well-formed layout' {
+    $f = & $mk
+    $b1 = New-Object System.Windows.Forms.Button; $b1.Text = 'OK'; $b1.SetBounds(10, 10, 80, 30)
+    $b2 = New-Object System.Windows.Forms.Button; $b2.Text = 'Cancel'; $b2.SetBounds(100, 10, 80, 30)
+    $f.Controls.AddRange(@($b1, $b2)); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    @(Get-LayoutIssues $f).Count | Should Be 0
+    $f.Dispose()
+  }
+  It 'reports overlapping siblings' {
+    $f = & $mk
+    $b1 = New-Object System.Windows.Forms.Button; $b1.Text = 'A'; $b1.SetBounds(10, 10, 80, 30)
+    $b2 = New-Object System.Windows.Forms.Button; $b2.Text = 'B'; $b2.SetBounds(60, 20, 80, 30)
+    $f.Controls.AddRange(@($b1, $b2)); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    (@(Get-LayoutIssues $f) -join '|') | Should Match 'overlap:'
+    $f.Dispose()
+  }
+  It 'reports a control extending outside its parent' {
+    $f = & $mk
+    $b = New-Object System.Windows.Forms.Button; $b.Text = 'Far'; $b.SetBounds(250, 10, 80, 30)
+    $f.Controls.Add($b); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    (@(Get-LayoutIssues $f) -join '|') | Should Match 'outside:'
+    $f.Dispose()
+  }
+  It 'reports fixed-size text that does not fit' {
+    $f = & $mk
+    $l = New-Object System.Windows.Forms.Label; $l.AutoSize = $false; $l.Text = 'A very long caption that cannot fit in this label'; $l.SetBounds(10, 10, 40, 20)
+    $f.Controls.Add($l); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    (@(Get-LayoutIssues $f) -join '|') | Should Match 'clipped:'
+    $f.Dispose()
+  }
+  It 'reports status-bar items that no longer fit' {
+    $f = & $mk
+    $ss = New-Object System.Windows.Forms.StatusStrip; $ss.LayoutStyle = 'HorizontalStackWithOverflow'
+    foreach ($i in 1..6) { $it = New-Object System.Windows.Forms.ToolStripStatusLabel; $it.Text = ('very long status item number ' + $i); [void]$ss.Items.Add($it) }
+    $f.Controls.Add($ss); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    $r = (@(Get-LayoutIssues $f) -join '|')
+    $f.Dispose()
+    $r | Should Match 'status item'
+  }
+}
+
 Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
   $interactive = [Environment]::UserInteractive
   $run = {
@@ -258,21 +371,24 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
     return [pscustomobject]@{ Done = $done; Exit = $p.ExitCode; State = $state; Store = @(Get-Bookmarks -File $store); Shots = @(Get-ChildItem $snap -Filter *.png -ErrorAction SilentlyContinue); ErrLog = $(if (Test-Path $errLog) { Get-Content -Raw $errLog } else { '' }); Dir = $tmp }
   }
 
-  foreach ($case in @(@('light', ''), @('dark', ''), @('light', '2'))) {
+  foreach ($case in @(@('light', ''), @('dark', ''), @('light', '1.25'), @('dark', '1.5'), @('light', '2'))) {
     $th = $case[0]; $sc = $case[1]
     $label = "$th theme" + $(if ($sc) { ", simulated ${sc}x DPI" } else { '' })
     It "starts, renders and exits cleanly ($label)" {
       if (-not $interactive) { Set-TestInconclusive 'needs an interactive desktop session'; return }
       $r = & $run $th $sc
+      # A screen capture taken while the display is off / locked / switching is near-empty; that is the desktop, not the app. Retry once.
+      if (@($r.Shots | Where-Object { $_.Length -lt 5000 -and $_.Name -notlike '*menusub*' }).Count -gt 0) { Remove-Item $r.Dir -Recurse -Force -ErrorAction SilentlyContinue; $r = & $run $th $sc }
       try {
         $r.Done | Should Be $true
         $r.Exit | Should Be 0
         $r.ErrLog | Should BeNullOrEmpty
-        @($r.Shots).Count | Should Be 5                      # normal, minimum size, bookmarks, manager, editor
-        ($r.Shots | Where-Object { $_.Length -lt 5000 }).Count | Should Be 0
+        @($r.Shots).Count | Should Be 7                      # normal, minimum size, bookmarks, tray menu, tray submenu, manager, editor
+        (@($r.Shots | Where-Object { $_.Length -lt 5000 -and $_.Name -notlike '*menusub*' } | ForEach-Object { '{0}={1}' -f $_.Name, $_.Length }) -join ', ') | Should BeNullOrEmpty   # the submenu is only two small items; names the small shot on failure
         # Bookmark view (state dump works even when the desktop is locked and screenshots show the lock screen)
         $b = $r.State['bookmarks']
         $b.view | Should Be 'bookmarks'
+        $b.installIssue | Should BeNullOrEmpty      # the repository src folder is a complete installation
         $b.bookmarkListVisible | Should Be $true
         $b.profileListVisible | Should Be $false
         $b.quickConnectVisible | Should Be $true
@@ -281,8 +397,23 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         $b.bookmarkRows[2] | Should Match '^VPN 미등록\|Orphan RDP'
         ($b.bookmarkKeys -join ',') | Should Be 'Disconnected,Disconnected,Error'
         (@($b.menuTop) -join '|') | Should Match '북마크 \(Bookmarks\)'
+        # Cascading tray menu: every profile has a submenu with its actions, drawn by the palette renderer
+        (@($b.menuProfileGroups) -join '|') | Should Match 'vpn1\.example\.com\) => 연결 ; 연결 해제'
+        $b.menuRenderer | Should Be 'MenuRenderer'
         (@($b.menuBookmarkGroups) -join '|') | Should Match 'Prod Web 01  \(SSH\) ; Confluence  \(Web\)'
         (@($b.menuBookmarkGroups) -join '|') | Should Match 'gone-vpn \(미등록\) =>'
+        # Layout audit at this DPI scale: no overlap, no controls outside their parent, no clipped text (all stages and dialogs)
+        foreach ($stage in 'normal', 'min', 'bookmarks', 'editor', 'managerwin') {
+          $st = $r.State[$stage]
+          $st | Should Not BeNullOrEmpty
+          (@($st.layoutIssues) -join ' ; ') | Should BeNullOrEmpty
+        }
+        # Column headers are drawn in the palette colour (the native header stays white in the dark theme)
+        $pnl = if ($th -eq 'dark') { '#272727' } else { '#F9F9F9' }
+        $b.headerPixels.profiles.left | Should Be $pnl
+        $b.headerPixels.profiles.right | Should Be $pnl
+        $b.headerPixels.bookmarks.left | Should Be $pnl
+        $b.headerPixels.bookmarks.right | Should Be $pnl
         # Editor: protocol change sets the default port and enables the matching fields
         $e = $r.State['editor']
         $e.editorProtocols | Should Be 'ssh,http,https,rdp'
@@ -290,6 +421,13 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         $e.editorPathEnabled | Should Be $true
         $e.editorKeyEnabled | Should Be $false
         $e.editorVpnItems | Should Be 1
+        # Native inputs follow the theme (combo boxes dark, no white spin button, flat dark check boxes)
+        $inp = if ($th -eq 'dark') { '#1C1C1C' } else { '#FFFFFF' }
+        $e.editorProtoBack | Should Be $inp
+        $e.editorVpnBack | Should Be $inp
+        $e.editorTimeoutType | Should Be 'TextBox'
+        $e.editorAutoFlat | Should Be $(if ($th -eq 'dark') { 'Flat' } else { 'Standard' })
+        $e.mainAutoFlat | Should Be $(if ($th -eq 'dark') { 'Flat' } else { 'Standard' })
         # Scripted add + edit through the real dialogs reached bookmarks.json
         $added = @($r.Store | Where-Object { $_.name -eq 'Selftest Renamed' })
         $added.Count | Should Be 1
@@ -302,5 +440,16 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         @($r.Store).Count | Should Be 4
       } finally { Remove-Item $r.Dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+  }
+}
+
+Describe 'Tray residency (accelerated soak, tests\tools\Measure-TrayResidency.ps1)' {
+  It 'shows no handle / GDI / USER / memory growth over repeated view switches, rebuilds, theme changes, hide/show and dialogs' {
+    if (-not [Environment]::UserInteractive) { Set-TestInconclusive 'needs an interactive desktop session'; return }
+    $r = & (Join-Path $script:root 'tests\tools\Measure-TrayResidency.ps1') -Cycles 100
+    $r.ErrorLog | Should BeNullOrEmpty
+    @($r.Samples).Count | Should BeGreaterThan 7
+    $detail = "growth: $(($r.Growth.Keys | ForEach-Object { '{0}={1}' -f $_, $r.Growth[$_] }) -join ', ')"
+    if (-not $r.Passed) { throw "resource growth above limits ($detail)" }
   }
 }

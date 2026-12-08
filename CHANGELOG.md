@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+---
+
+## [1.2.1] - 2026-12-08
+
+### Added (install self-check, [#23](https://github.com/sparklings/openconnectsg/issues/23) / [#27](https://github.com/sparklings/openconnectsg/issues/27))
+- **`Get-InstallIssues`**: lists missing required files (CLI, tray, bookmark library, icons) in the install folder. `openconnectsg version` prints an *Install check* line; `upgrade` treats a missing file as a reason to reinstall (so an upgrade started by an older version, which only copies its own file list, is completed by the next `upgrade`); `bookmark` / `open` stop with a clear message (`upgrade --force`) instead of a load error.
+- **Tray start self-check**: the tray shows the missing-file notice in its status bar and removes leftover legacy `logs\` folders and NSSM log values of profiles (the old-version upgrade case that previously waited for the next service start).
+
+### Added (documentation and verification, [#11](https://github.com/sparklings/openconnectsg/issues/11))
+- **Docs**: `docs/architecture.md` chapter 6 (module layers, `open` dispatch pipeline, tray layout and `%LOCALAPPDATA%` store design as Mermaid diagrams), bookmark quick start in `README.md` and `docs/install-guide.md` (artifact table, tray bookmark features, CLI quick start).
+- **DPI layout audit**: `Get-LayoutIssues` (test hook in the tray) reports overlapping controls, controls outside their parent, clipped fixed-size text and status-bar items pushed out of the strip. The window smoke tests now run at 100 / 125 / 150 / 200 % (simulated) in light and dark and require an empty report for the main window (normal, minimum size, bookmark view), the bookmark manager and the editor dialog. Unit tests prove the audit detects each defect class.
+- **Residency check**: `OCSG_TRAY_SOAK=<cycles>` test hook plus `tests\tools\Measure-TrayResidency.ps1` (accelerated soak: view switches, list/menu/report rebuilds, theme changes, hide/show, manager dialog; handle / GDI / USER / memory early-vs-late growth with limits). A short soak runs in the test suite; `-ProcessId` mode samples a real tray for long runs (e.g. 24 h).
+- **Network change recovery**: tests for the stateless state derivation (adapter gone while the service runs = Connecting, restart = Connecting, never Error; returns to Connected).
+
+### Changed (tray context menu, [#32](https://github.com/sparklings/openconnectsg/issues/32))
+- Windows 11 style, cascading tray menu: palette renderer (no image gutter strip, rounded hover and popup corners, thin separators, check mark and chevron drawn to the palette), roomy items, one submenu per VPN profile (*연결* / *연결 해제*, checked = connected), the existing *Bookmarks* cascade, and a rebuild that is deferred while the menu is open.
+- Fixed: every menu rebuild kept the discarded submenu windows alive (USER objects grew by one per rebuild); items are now disposed. Found by the residency soak.
+
+### Changed / Fixed (CLI output and tray dark theme)
+- **`help`** ([#28](https://github.com/sparklings/openconnectsg/issues/28)): a usage command that reaches into the description column moves its description to the next line (aligned at column 42); long descriptions and the `Aliases:` line wrap at the console width (120 columns when redirected).
+- **Banner** ([#29](https://github.com/sparklings/openconnectsg/issues/29)): the `=` rules follow the title length (minimum 78), so the closing `)` no longer sticks out; the logo keeps its backtick. Same fix in the installer banner.
+- **Tray list headers** ([#30](https://github.com/sparklings/openconnectsg/issues/30)): column headers (and rows / selection) are drawn in the palette colours instead of the white native header; the last column fills the free width. Applies to the profile list, bookmark list and bookmark manager.
+- **Tray dark inputs and scroll bars** ([#31](https://github.com/sparklings/openconnectsg/issues/31)): combo boxes, check boxes, the connect-wait field (now a digits-only text box) and all scroll bars follow the dark theme (process dark-mode opt-in + `DarkMode_Explorer`/`ScrollBar` themes). The network report is a read-only multiline `TextBox` (vertical scroll bar, word wrap) instead of a `RichTextBox`, whose scroll bars stay white.
+
+---
+
 ## [1.2.0] - 2026-12-08
 
 ### Added (Tray GUI host bookmarks, [#9](https://github.com/sparklings/openconnectsg/issues/9))

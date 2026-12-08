@@ -50,11 +50,101 @@ if (-not ('OcsgTray.Native' -as [type])) {
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr handle);
+[DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
+[DllImport("user32.dll")] public static extern int GetScrollPos(IntPtr hWnd, int nBar);
+[DllImport("uxtheme.dll", EntryPoint = "#135")] public static extern int SetPreferredAppMode(int mode);
+[DllImport("uxtheme.dll", EntryPoint = "#136")] public static extern void FlushMenuThemes();
+[DllImport("uxtheme.dll", EntryPoint = "#133")] public static extern bool AllowDarkModeForWindow(IntPtr hWnd, bool allow);
 [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll", EntryPoint = "SendMessage")] public static extern IntPtr SendMessagePoint(IntPtr hWnd, int msg, IntPtr wParam, ref POINT lParam);
 [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int value, int size);
 [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] public static extern int SetWindowTheme(IntPtr hWnd, string appName, string idList);
 [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+'@
+}
+# Windows 11 style context menu renderer (no image gutter strip, rounded hover, thin separators, check mark, chevron arrows).
+# ToolStrip renderers can only be customised by subclassing, hence a small C# type.
+if (-not ('OcsgTray.MenuRenderer' -as [type])) {
+  Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+namespace OcsgTray {
+  public class MenuColors : ProfessionalColorTable {
+    public Color Back = Color.Black;
+    public Color Edge = Color.Gray;
+    public override Color ToolStripDropDownBackground { get { return Back; } }
+    public override Color MenuBorder { get { return Edge; } }
+    public override Color ImageMarginGradientBegin { get { return Back; } }
+    public override Color ImageMarginGradientMiddle { get { return Back; } }
+    public override Color ImageMarginGradientEnd { get { return Back; } }
+    public override Color MenuItemBorder { get { return Back; } }
+    public override Color MenuItemSelected { get { return Back; } }
+    public override Color MenuItemSelectedGradientBegin { get { return Back; } }
+    public override Color MenuItemSelectedGradientEnd { get { return Back; } }
+  }
+  public class MenuRenderer : ToolStripProfessionalRenderer {
+    public Color Back, Hover, Edge, Fore, Muted;
+    public float Scale = 1f;
+    public MenuRenderer(Color back, Color hover, Color edge, Color fore, Color muted, float scale) : base(new MenuColors { Back = back, Edge = edge }) {
+      Back = back; Hover = hover; Edge = edge; Fore = fore; Muted = muted; Scale = scale; RoundedEdges = false;
+    }
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
+      using (SolidBrush b = new SolidBrush(Back)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+    }
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
+      if (!(e.ToolStrip is ToolStripDropDown)) return;
+      using (Pen p = new Pen(Edge)) e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+    }
+    protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) { }
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
+      if (!e.Item.Selected || !e.Item.Enabled) return;
+      Graphics g = e.Graphics;
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      int inset = (int)Math.Round(4 * Scale), r = (int)Math.Round(6 * Scale);
+      Rectangle rc = new Rectangle(inset, 1, e.Item.Width - 2 * inset, e.Item.Height - 2);
+      using (GraphicsPath path = Round(rc, r))
+      using (SolidBrush b = new SolidBrush(Hover)) g.FillPath(b, path);
+    }
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+      e.TextColor = e.Item.Enabled ? Fore : Muted;
+      base.OnRenderItemText(e);
+    }
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
+      Graphics g = e.Graphics;
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      Rectangle c = e.ImageRectangle;
+      float w = c.Width, h = c.Height;
+      using (Pen p = new Pen(Fore, Math.Max(1.5f, 1.6f * Scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+        g.DrawLines(p, new PointF[] { new PointF(c.Left + w * 0.24f, c.Top + h * 0.54f), new PointF(c.Left + w * 0.43f, c.Top + h * 0.72f), new PointF(c.Left + w * 0.78f, c.Top + h * 0.30f) });
+      }
+    }
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
+      Graphics g = e.Graphics;
+      g.SmoothingMode = SmoothingMode.AntiAlias;
+      Rectangle a = e.ArrowRectangle;
+      float cx = a.Left + a.Width / 2f, cy = a.Top + a.Height / 2f, s = 3.2f * Scale;
+      using (Pen p = new Pen(e.Item.Enabled ? Fore : Muted, Math.Max(1.4f, 1.4f * Scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+        g.DrawLines(p, new PointF[] { new PointF(cx - s * 0.6f, cy - s), new PointF(cx + s * 0.6f, cy), new PointF(cx - s * 0.6f, cy + s) });
+      }
+    }
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
+      int y = e.Item.Height / 2, pad = (int)Math.Round(10 * Scale);
+      using (Pen p = new Pen(Edge)) e.Graphics.DrawLine(p, pad, y, e.Item.Width - pad, y);
+    }
+    static GraphicsPath Round(Rectangle r, int radius) {
+      int d = Math.Max(2, radius * 2);
+      GraphicsPath gp = new GraphicsPath();
+      gp.AddArc(r.Left, r.Top, d, d, 180, 90);
+      gp.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+      gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+      gp.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+      gp.CloseFigure();
+      return gp;
+    }
+  }
+}
 '@
 }
 [void][OcsgTray.Native]::ShowWindow([OcsgTray.Native]::GetConsoleWindow(), 0)
@@ -132,6 +222,37 @@ function Get-TunnelAdapter($p) {
 }
 
 # Connected = service running AND tunnel adapter up with an address.
+# ---- Self-check at start (issues #23, #27) ----
+# Same list as Get-InstallIssues in openconnectsg.ps1 (a test keeps the two in sync): files an upgrade started by an older
+# version may not have installed.
+function Get-TrayInstallIssues([string]$BinDir) {
+  $need = @('openconnectsg.ps1', 'openconnectsg.cmd', 'init-openconnectsg.ps1', 'openconnectsg-tray.ps1', 'openconnectsg-bookmarks.ps1',
+            'icons\ocsg-connected.ico', 'icons\ocsg-connecting.ico', 'icons\ocsg-disconnected.ico', 'icons\ocsg-error.ico')
+  return @($need | Where-Object { -not (Test-Path -LiteralPath (Join-Path $BinDir $_)) })
+}
+
+# Legacy (<= v1.0.4c) text-log leftovers of one profile: NSSM AppStdout/AppStderr/rotate values and the logs\ folder. Idempotent.
+# Returns what was removed. Needs administrator rights for the registry part; a log file still held by a running service
+# is removed on a later start.
+function Clear-LegacyLogs([string]$ProfileDir) {
+  $removed = New-Object System.Collections.ArrayList
+  $name = Split-Path -Leaf $ProfileDir
+  try {
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name\Parameters"
+    if (Test-Path $key) {
+      $props = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+      foreach ($n in 'AppStdout', 'AppStderr', 'AppRotateFiles', 'AppRotateBytes') {
+        if ($props -and $null -ne $props.$n) { Remove-ItemProperty -Path $key -Name $n -ErrorAction SilentlyContinue; [void]$removed.Add($n) }
+      }
+    }
+  } catch { }
+  try {
+    $ld = Join-Path $ProfileDir 'logs'
+    if (Test-Path -LiteralPath $ld) { Remove-Item -LiteralPath $ld -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Test-Path -LiteralPath $ld)) { [void]$removed.Add('logs') } }
+  } catch { }
+  return $removed.ToArray()
+}
+
 function Get-ConnState($p) {
   if ($p.SvcStatus -ne 'Running') {
     if ($p.SvcStatus -match 'Pending') { return 'Connecting' }
@@ -408,11 +529,11 @@ function Get-ThemePalette([bool]$light) {
   $c = { param($r, $g, $b) [System.Drawing.Color]::FromArgb($r, $g, $b) }
   if ($light) {
     return @{ Light = $true; Back = (& $c 243 243 243); Panel = (& $c 249 249 249); Input = (& $c 255 255 255); Fore = (& $c 28 28 28)
-              Muted = (& $c 96 96 96); Button = (& $c 253 253 253); Border = (& $c 200 200 200)
+              Muted = (& $c 96 96 96); Button = (& $c 253 253 253); Border = (& $c 200 200 200); Select = (& $c 204 228 255); Hover = (& $c 232 232 232)
               Connected = (& $c 22 128 66); Connecting = (& $c 176 110 0); Disconnected = (& $c 100 116 139); Error = (& $c 200 30 30) }
   }
   return @{ Light = $false; Back = (& $c 32 32 32); Panel = (& $c 39 39 39); Input = (& $c 28 28 28); Fore = (& $c 235 235 235)
-            Muted = (& $c 160 160 160); Button = (& $c 55 55 55); Border = (& $c 85 85 85)
+            Muted = (& $c 160 160 160); Button = (& $c 55 55 55); Border = (& $c 85 85 85); Select = (& $c 44 72 108); Hover = (& $c 62 62 62)
             Connected = (& $c 76 206 130); Connecting = (& $c 245 176 65); Disconnected = (& $c 150 163 184); Error = (& $c 248 113 113) }
 }
 
@@ -486,6 +607,58 @@ function Set-DoubleBuffered($ctrl) {
   if ($prop) { $prop.SetValue($ctrl, $true, $null) }
 }
 
+# Column headers: the native header ignores the dark list-view theme (stays white), so it is drawn here in the palette colours.
+# Rows / sub-items keep their default drawing (colours, bold font and state icons come from the items themselves).
+function Set-LastColumnFill($v) {
+  if ($script:fittingCols -or $v.Columns.Count -lt 1 -or $v.ClientSize.Width -le 0) { return }
+  $script:fittingCols = $true
+  try {
+    $used = 0
+    for ($i = 0; $i -lt $v.Columns.Count - 1; $i++) { $used += $v.Columns[$i].Width }
+    $w = [Math]::Max((S 60), $v.ClientSize.Width - $used)
+    $last = $v.Columns[$v.Columns.Count - 1]
+    if ($last.Width -ne $w) { $last.Width = $w }
+  } finally { $script:fittingCols = $false }
+}
+
+function Initialize-ListViewHeader($v) {
+  $v.OwnerDraw = $true
+  $v.Add_DrawColumnHeader({
+      param($s, $e)
+      $p = $script:pal
+      $g = $e.Graphics
+      $bg = New-Object System.Drawing.SolidBrush($p.Panel); $g.FillRectangle($bg, $e.Bounds); $bg.Dispose()
+      $pen = New-Object System.Drawing.Pen($p.Border)
+      $g.DrawLine($pen, $e.Bounds.Left, $e.Bounds.Bottom - 1, $e.Bounds.Right, $e.Bounds.Bottom - 1)
+      $g.DrawLine($pen, $e.Bounds.Right - 1, $e.Bounds.Top + 3, $e.Bounds.Right - 1, $e.Bounds.Bottom - 4)
+      $pen.Dispose()
+      $r = New-Object System.Drawing.Rectangle(($e.Bounds.Left + (S 6)), $e.Bounds.Top, [Math]::Max(1, $e.Bounds.Width - (S 10)), $e.Bounds.Height)
+      $flags = [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix -bor [System.Windows.Forms.TextFormatFlags]::SingleLine
+      [System.Windows.Forms.TextRenderer]::DrawText($g, $e.Header.Text, $e.Font, $r, $p.Fore, $flags)
+    })
+  $v.Add_DrawItem({ param($s, $e) })    # cells are drawn in DrawSubItem
+  $v.Add_DrawSubItem({
+      param($s, $e)
+      $p = $script:pal
+      $g = $e.Graphics
+      $sel = $e.Item.Selected
+      $bgc = if ($sel) { $p.Select } else { $s.BackColor }
+      $bg = New-Object System.Drawing.SolidBrush($bgc); $g.FillRectangle($bg, $e.Bounds); $bg.Dispose()
+      $x = $e.Bounds.Left + (S 6)
+      if ($e.ColumnIndex -eq 0 -and $s.SmallImageList -and $e.Item.ImageKey -and $s.SmallImageList.Images.ContainsKey($e.Item.ImageKey)) {
+        $img = $s.SmallImageList.Images[$e.Item.ImageKey]
+        $g.DrawImage($img, $e.Bounds.Left + (S 4), $e.Bounds.Top + [int](($e.Bounds.Height - $img.Height) / 2), $img.Width, $img.Height)
+        $x = $e.Bounds.Left + (S 4) + $img.Width + (S 6)
+      }
+      $fc = if ($sel) { $p.Fore } else { $e.SubItem.ForeColor }
+      $r = New-Object System.Drawing.Rectangle($x, $e.Bounds.Top, [Math]::Max(1, $e.Bounds.Right - $x - (S 4)), $e.Bounds.Height)
+      $flags = [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix -bor [System.Windows.Forms.TextFormatFlags]::SingleLine
+      [System.Windows.Forms.TextRenderer]::DrawText($g, $e.SubItem.Text, $e.SubItem.Font, $r, $fc, $flags)
+    })
+  $v.Add_Resize({ param($s, $e) Set-LastColumnFill $s })
+  $v.Add_ColumnWidthChanged({ param($s, $e) Set-LastColumnFill $s })
+}
+
 # ============================================================================
 #  UI
 # ============================================================================
@@ -494,6 +667,7 @@ function S([double]$n) { return [int][Math]::Round($n * $script:uiScale) }   # d
 $script:isLight = Test-LightTheme
 $script:pal = Get-ThemePalette $script:isLight
 $script:lastFailed = $false
+try { [void][OcsgTray.Native]::SetPreferredAppMode($(if ($script:isLight) { 3 } else { 2 })); [OcsgTray.Native]::FlushMenuThemes() } catch { }   # see Set-AppThemeMode
 
 # Under the real system DPI the font scales by itself; OCSG_TRAY_SCALE only simulates it in tests.
 $baseFontSize = if ($env:OCSG_TRAY_SCALE) { 9.0 * $script:uiScale } else { 9.0 }
@@ -631,18 +805,18 @@ $lv.SmallImageList = New-BadgeImageList
 [void]$lv.Columns.Add('서버', (S 210))
 [void]$lv.Columns.Add('종류', (S 80))
 [void]$lv.Columns.Add('부팅 시 자동', (S 100))
-Set-DoubleBuffered $lv
+Set-DoubleBuffered $lv; Initialize-ListViewHeader $lv
 $listHost.Controls.Add($lv)
 
 $lvBm = New-Object System.Windows.Forms.ListView
 $lvBm.Dock = 'Fill'; $lvBm.View = 'Details'; $lvBm.FullRowSelect = $true; $lvBm.MultiSelect = $false; $lvBm.HideSelection = $false
 $lvBm.ShowItemToolTips = $true; $lvBm.Visible = $false
-[void]$lvBm.Columns.Add('상태', (S 110))
+[void]$lvBm.Columns.Add('상태', (S 130))
 [void]$lvBm.Columns.Add('이름', (S 170))
 [void]$lvBm.Columns.Add('대상', (S 190))
 [void]$lvBm.Columns.Add('종류', (S 60))
 [void]$lvBm.Columns.Add('VPN 프로필', (S 150))
-Set-DoubleBuffered $lvBm
+Set-DoubleBuffered $lvBm; Initialize-ListViewHeader $lvBm
 $listHost.Controls.Add($lvBm)
 
 $btnBar = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -670,13 +844,14 @@ $tips.SetToolTip($btnRefresh, '즉시 새로고침 (F5)')
 $tips.SetToolTip($btnBmOpen, '선택한 북마크 열기: 필요하면 VPN을 연결한 뒤 SSH / 웹 / 원격 데스크톱 실행 (Enter, 더블클릭)')
 $tips.SetToolTip($btnBmManage, '북마크 추가 / 수정 / 삭제 (Ctrl+B)')
 
-# Network report (RichTextBox so the scroll position can be saved and restored exactly)
+# Network report: a read-only multiline TextBox (its scroll bars follow the dark theme; a RichTextBox keeps white ones)
 $grp = New-Object System.Windows.Forms.GroupBox
 $grp.Text = '이 연결이 사용하는 네트워크'; $grp.Dock = 'Fill'
 $grp.Padding = New-Object System.Windows.Forms.Padding((S 6), (S 4), (S 6), (S 6))
-$txt = New-Object System.Windows.Forms.RichTextBox
-$txt.ReadOnly = $true; $txt.Dock = 'Fill'; $txt.Font = $monoFont; $txt.WordWrap = $false
-$txt.ScrollBars = 'Both'; $txt.BorderStyle = 'FixedSingle'; $txt.DetectUrls = $false
+$txt = New-Object System.Windows.Forms.TextBox
+$txt.Multiline = $true; $txt.ReadOnly = $true; $txt.Dock = 'Fill'; $txt.Font = $monoFont; $txt.WordWrap = $true
+$txt.ScrollBars = 'Vertical';   # no horizontal bar: its corner box cannot be themed dark
+$txt.BorderStyle = 'FixedSingle'
 $grp.Controls.Add($txt)
 $split.Panel2.Controls.Add($grp)
 
@@ -710,6 +885,7 @@ $tray.Visible = $true
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $menu.Font = $font
 $tray.ContextMenuStrip = $menu
+$menu.Add_Closed({ if ($script:menuDirty) { $script:menuDirty = $false; try { Rebuild-Menu } catch { } } })
 
 # ============================================================================
 #  State + actions
@@ -754,9 +930,19 @@ function Show-Main {
 }
 
 # ---- Theme (light / dark follows the Windows personalisation setting) ----
+# Process-wide dark mode opt-in (uxtheme ordinals 135/136, Windows 10 1903+): without it the "DarkMode_*" window themes of
+# scroll bars, combo boxes and menus are ignored. 2 = force dark, 3 = force light. Missing on older Windows -> ignored.
+function Set-AppThemeMode([bool]$light) {
+  try { [void][OcsgTray.Native]::SetPreferredAppMode($(if ($light) { 3 } else { 2 })); [OcsgTray.Native]::FlushMenuThemes() } catch { }
+}
+
 function Set-NativeTheme($ctrl, [string]$name) {
   if (-not $ctrl.IsHandleCreated) { return }
-  [void][OcsgTray.Native]::SetWindowTheme($ctrl.Handle, $name, $null)
+  try { [void][OcsgTray.Native]::AllowDarkModeForWindow($ctrl.Handle, ($name -like 'DarkMode*')) } catch { }
+  # Edit controls only get the modern dark scroll bars with the "ScrollBar" class; list views take the plain theme name
+  $cls = if ($ctrl -is [System.Windows.Forms.TextBoxBase] -and $name -like 'DarkMode*') { 'ScrollBar' } else { $null }
+  [void][OcsgTray.Native]::SetWindowTheme($ctrl.Handle, $name, $cls)
+  [void][OcsgTray.Native]::SendMessage($ctrl.Handle, 0x031A, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_THEMECHANGED: scroll bars pick up the new theme
   if ($ctrl -is [System.Windows.Forms.ListView]) {   # the column header is a separate window
     $hdr = [OcsgTray.Native]::SendMessage($ctrl.Handle, 0x101F, [IntPtr]::Zero, [IntPtr]::Zero)   # LVM_GETHEADER
     if ($hdr -ne [IntPtr]::Zero) { [void][OcsgTray.Native]::SetWindowTheme($hdr, $(if ($name -eq 'Explorer') { 'Explorer' } else { 'DarkMode_ItemsView' }), $null) }
@@ -765,11 +951,12 @@ function Set-NativeTheme($ctrl, [string]$name) {
 
 function Apply-Theme {
   $p = $script:pal
+  Set-AppThemeMode $p.Light
   $form.BackColor = $p.Back; $form.ForeColor = $p.Fore
   foreach ($c in @($layout, $top, $btnBar, $viewBar, $listHost, $lookPanel, $lookBar, $split, $split.Panel1, $split.Panel2, $grp)) { $c.BackColor = $p.Back; $c.ForeColor = $p.Fore }
   foreach ($c in @($lv, $lvBm, $txt, $tbLook)) { $c.BackColor = $p.Input; $c.ForeColor = $p.Fore }
   $txtLookRes.BackColor = $p.Back; $txtLookRes.ForeColor = $p.Fore
-  foreach ($c in @($lblLook, $chkAuto)) { $c.ForeColor = $p.Fore }
+  $lblLook.ForeColor = $p.Fore
   foreach ($b in @($btnConnect, $btnDisconnect, $btnAdd, $btnLog, $btnRefresh, $btnLook, $btnBmOpen, $btnBmManage)) {
     if ($p.Light) { $b.FlatStyle = 'Standard'; $b.UseVisualStyleBackColor = $true; $b.ForeColor = $p.Fore }
     else { $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderColor = $p.Border; $b.BackColor = $p.Button; $b.ForeColor = $p.Fore }
@@ -780,19 +967,27 @@ function Apply-Theme {
     else { $r.FlatStyle = 'Flat'; $r.FlatAppearance.BorderColor = $p.Border; $r.FlatAppearance.CheckedBackColor = $p.Border; $r.BackColor = $p.Button }
   }
   $statusStrip.BackColor = $p.Panel; $statusStrip.ForeColor = $p.Fore
-  $chkAuto.BackColor = $p.Panel
+  $chkAuto.BackColor = $p.Panel; Set-InputTheme $chkAuto
   $lblStatus.ForeColor = $p.Muted; $lblDpi.ForeColor = $p.Muted
   $menu.BackColor = $p.Panel; $menu.ForeColor = $p.Fore
+  Update-MenuStyle
   $oldIl = $lv.SmallImageList
   $il = New-BadgeImageList
   $lv.SmallImageList = $il; $lvBm.SmallImageList = $il
   if ($oldIl) { $oldIl.Dispose() }
   $script:stateSig = ''     # force the list to repaint with the new palette on the next refresh
+  foreach ($c in @($lv, $lvBm)) { $c.Invalidate() }
   if ($form.IsHandleCreated) {
     $dark = if ($p.Light) { 0 } else { 1 }
     [void][OcsgTray.Native]::DwmSetWindowAttribute($form.Handle, 20, [ref]$dark, 4)   # DWMWA_USE_IMMERSIVE_DARK_MODE
     $nt = if ($p.Light) { 'Explorer' } else { 'DarkMode_Explorer' }
     foreach ($c in @($lv, $lvBm, $txt, $tbLook, $txtLookRes)) { Set-NativeTheme $c $nt }
+  }
+  if (-not $script:themeHooked) {   # a native control whose handle is recreated later (property changes) loses its theme
+    $script:themeHooked = $true
+    foreach ($c in @($lv, $lvBm, $txt, $tbLook, $txtLookRes)) {
+      $c.Add_HandleCreated({ param($s, $e) Set-NativeTheme $s $(if ($script:pal.Light) { 'Explorer' } else { 'DarkMode_Explorer' }) })
+    }
   }
 }
 
@@ -833,22 +1028,26 @@ function Sync-ProfileList($list) {
   } finally { $lv.EndUpdate() }
 }
 
-# Replace the report text without moving what the user is looking at (EM_GETSCROLLPOS / EM_SETSCROLLPOS).
+# Replace the report text without moving what the user is looking at (first visible line + horizontal offset).
 function Set-ReportText([string]$new) {
   $norm = $new -replace "`r`n", "`n"
-  if ($norm -eq $txt.Text) { return }
-  $pt = New-Object OcsgTray.Native+POINT
+  $cur = $txt.Text -replace "`r`n", "`n"
+  if ($norm -eq $cur) { return }
   $h = $txt.Handle
-  [void][OcsgTray.Native]::SendMessagePoint($h, 0x4DD, [IntPtr]::Zero, [ref]$pt)     # EM_GETSCROLLPOS
+  $line = [int][OcsgTray.Native]::SendMessage($h, 0xCE, [IntPtr]::Zero, [IntPtr]::Zero)      # EM_GETFIRSTVISIBLELINE
+  $hpx = [OcsgTray.Native]::GetScrollPos($h, 0)                                             # SB_HORZ (pixels)
   $selStart = $txt.SelectionStart; $selLen = $txt.SelectionLength
-  [void][OcsgTray.Native]::SendMessage($h, 0x000B, [IntPtr]0, [IntPtr]::Zero)        # WM_SETREDRAW off
+  [void][OcsgTray.Native]::SendMessage($h, 0x000B, [IntPtr]0, [IntPtr]::Zero)               # WM_SETREDRAW off
   try {
     $txt.Text = $new
     $txt.SelectionStart = [Math]::Min($selStart, $txt.TextLength)
     $txt.SelectionLength = [Math]::Min($selLen, $txt.TextLength - $txt.SelectionStart)
-    [void][OcsgTray.Native]::SendMessagePoint($h, 0x4DE, [IntPtr]::Zero, [ref]$pt)  # EM_SETSCROLLPOS
+    $cw = [Math]::Max(1, [System.Windows.Forms.TextRenderer]::MeasureText('MMMMMMMMMM', $txt.Font, (New-Object System.Drawing.Size(2000, 200)), [System.Windows.Forms.TextFormatFlags]::NoPadding).Width / 10.0)
+    $dLine = $line - [int][OcsgTray.Native]::SendMessage($h, 0xCE, [IntPtr]::Zero, [IntPtr]::Zero)
+    $dCol = [int][Math]::Round(($hpx - [OcsgTray.Native]::GetScrollPos($h, 0)) / $cw)
+    if ($dLine -ne 0 -or $dCol -ne 0) { [void][OcsgTray.Native]::SendMessage($h, 0xB6, [IntPtr]$dCol, [IntPtr]$dLine) }   # EM_LINESCROLL
   } finally {
-    [void][OcsgTray.Native]::SendMessage($h, 0x000B, [IntPtr]1, [IntPtr]::Zero)      # WM_SETREDRAW on
+    [void][OcsgTray.Native]::SendMessage($h, 0x000B, [IntPtr]1, [IntPtr]::Zero)             # WM_SETREDRAW on
     $txt.Invalidate()
   }
 }
@@ -972,23 +1171,67 @@ function Do-DisconnectProfile($p) {
   else { Invoke-Cli '모든 연결 해제' @('disconnect', 'all') }
 }
 
+# ---- Tray context menu: Windows 11 look (palette renderer, roomy items, rounded popup corners) ----
+function New-MenuRenderer {
+  $p = $script:pal
+  return New-Object OcsgTray.MenuRenderer($p.Back, $p.Hover, $p.Border, $p.Fore, $p.Muted, [single]$script:uiScale)
+}
+
+function Register-MenuPopup($dd) {
+  if ($dd.Tag -eq 'ocsg-popup') { return }
+  $dd.Tag = 'ocsg-popup'
+  $dd.Add_HandleCreated({
+      param($s, $e)
+      try {
+        $round = 2; [void][OcsgTray.Native]::DwmSetWindowAttribute($s.Handle, 33, [ref]$round, 4)   # DWMWA_WINDOW_CORNER_PREFERENCE = round
+        $dark = if ($script:pal.Light) { 0 } else { 1 }; [void][OcsgTray.Native]::DwmSetWindowAttribute($s.Handle, 20, [ref]$dark, 4)
+      } catch { }
+    })
+}
+
+function Set-MenuStyle($items, $renderer) {
+  foreach ($it in $items) {
+    if ($it -isnot [System.Windows.Forms.ToolStripMenuItem]) { continue }
+    $it.Padding = New-Object System.Windows.Forms.Padding((S 4), (S 6), (S 4), (S 6))
+    $it.BackColor = $script:pal.Back; $it.ForeColor = $script:pal.Fore
+    if ($it.HasDropDownItems) {
+      $it.DropDown.Renderer = $renderer; $it.DropDown.BackColor = $script:pal.Back; $it.DropDown.Font = $font
+      $it.DropDown.MinimumSize = New-Object System.Drawing.Size((S 200), 0)
+      Register-MenuPopup $it.DropDown
+      Set-MenuStyle $it.DropDownItems $renderer
+    }
+  }
+}
+
+function Update-MenuStyle {
+  $r = New-MenuRenderer
+  $menu.Renderer = $r; $menu.BackColor = $script:pal.Back; $menu.MinimumSize = New-Object System.Drawing.Size((S 260), 0)
+  Register-MenuPopup $menu
+  Set-MenuStyle $menu.Items $r
+}
+
 function Rebuild-Menu {
+  if ($menu.Visible) { $script:menuDirty = $true; return }   # never swap items under an open menu; rebuilt when it closes
+  # Items.Clear() does not dispose: every discarded submenu keeps its popup window (USER object) alive -> dispose explicitly
+  $old = @($menu.Items)
   $menu.Items.Clear()
+  foreach ($o in $old) { try { $o.Dispose() } catch { } }
   $active = $script:profiles | Where-Object { $_.State -ne 'Disconnected' }
   $head = if ($active) { ($active | ForEach-Object { "$(Get-StateText $_.State): $($_.Display)" }) -join ', ' } else { 'VPN 연결 안 됨' }
   $hi = $menu.Items.Add($head); $hi.Enabled = $false
   [void]$menu.Items.Add('-')
+  # Cascading menu: one entry per VPN profile, its actions in a submenu (checked = connected)
   foreach ($p in $script:profiles) {
     $it = New-Object System.Windows.Forms.ToolStripMenuItem("$($p.Display)  ($($p.Host))")
     $it.Tag = $p.Name
     $it.Checked = $p.State -eq 'Connected'
-    $it.Enabled = $isAdmin -and -not $script:job
-    $it.BackColor = $script:pal.Panel; $it.ForeColor = $script:pal.Fore
-    $it.Add_Click({
-        $n = $this.Tag
-        $pp = $script:profiles | Where-Object { $_.Name -eq $n } | Select-Object -First 1
-        if ($pp.State -eq 'Disconnected') { Do-ConnectProfile $pp } else { Do-DisconnectProfile $pp }
-      })
+    $conn = New-Object System.Windows.Forms.ToolStripMenuItem('연결')
+    $conn.Tag = $p.Name; $conn.Enabled = $isAdmin -and ($p.State -eq 'Disconnected') -and -not $script:job
+    $conn.Add_Click({ $n = $this.Tag; $pp = $script:profiles | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if ($pp) { Do-ConnectProfile $pp } })
+    $disc = New-Object System.Windows.Forms.ToolStripMenuItem('연결 해제')
+    $disc.Tag = $p.Name; $disc.Enabled = $isAdmin -and ($p.State -ne 'Disconnected') -and -not $script:job
+    $disc.Add_Click({ $n = $this.Tag; $pp = $script:profiles | Where-Object { $_.Name -eq $n } | Select-Object -First 1; if ($pp) { Do-DisconnectProfile $pp } })
+    [void]$it.DropDownItems.Add($conn); [void]$it.DropDownItems.Add($disc)
     [void]$menu.Items.Add($it)
   }
   if ($script:bmAvailable) { [void]$menu.Items.Add('-'); Add-BookmarkMenu }
@@ -998,10 +1241,11 @@ function Rebuild-Menu {
   $ev = $menu.Items.Add('이벤트 뷰어 열기 (Event Viewer)')
   $ev.Add_Click({ Open-EventViewer })
   [void]$menu.Items.Add('-')
-  $o = $menu.Items.Add('창 열기'); $o.Font = New-Object System.Drawing.Font($font, [System.Drawing.FontStyle]::Bold)
+  $o = $menu.Items.Add('창 열기'); $o.Font = $fontBold
   $o.Add_Click({ Show-Main })
   $x = $menu.Items.Add('종료')
   $x.Add_Click({ Exit-Tray })
+  Update-MenuStyle
 }
 
 # ============================================================================
@@ -1134,6 +1378,26 @@ function Update-AfterBookmarkChange {
 }
 
 # ---- Dialogs ----
+# Combo boxes, spin buttons and check boxes are native controls that stay white in the dark theme unless they are told otherwise.
+function Set-NativeThemeLater($ctrl, [string]$name, [string]$cls) {
+  if ($ctrl.IsHandleCreated) { [void][OcsgTray.Native]::SetWindowTheme($ctrl.Handle, $name, $(if ($cls) { $cls } else { $null })); return }
+  $ctrl.Tag = @{ Theme = $name; Class = $cls; Old = $ctrl.Tag }
+  $ctrl.Add_HandleCreated({ param($s, $e) $t = $s.Tag; if ($t -is [hashtable] -and $t.ContainsKey('Theme')) { [void][OcsgTray.Native]::SetWindowTheme($s.Handle, $t.Theme, $(if ($t.Class) { $t.Class } else { $null })) } })
+}
+
+function Set-InputTheme($c) {
+  $p = $script:pal
+  if ($c -is [System.Windows.Forms.ComboBox]) {
+    $c.BackColor = $p.Input; $c.ForeColor = $p.Fore
+    if ($p.Light) { $c.FlatStyle = 'Standard' }
+    else { $c.FlatStyle = 'Standard'; Set-NativeThemeLater $c 'DarkMode_CFD' 'ComboBox' }
+  } elseif ($c -is [System.Windows.Forms.CheckBox]) {
+    $c.ForeColor = $p.Fore
+    if ($p.Light) { $c.FlatStyle = 'Standard' }
+    else { $c.FlatStyle = 'Flat'; $c.FlatAppearance.BorderColor = $p.Muted; $c.FlatAppearance.CheckedBackColor = $p.Button }
+  }
+}
+
 function Set-DialogTheme($dlg) {
   $p = $script:pal
   $dlg.BackColor = $p.Back; $dlg.ForeColor = $p.Fore
@@ -1146,8 +1410,14 @@ function Set-DialogTheme($dlg) {
       if ($ch -is [System.Windows.Forms.Button]) {
         if ($p.Light) { $ch.FlatStyle = 'Standard'; $ch.UseVisualStyleBackColor = $true; $ch.ForeColor = $p.Fore }
         else { $ch.FlatStyle = 'Flat'; $ch.FlatAppearance.BorderColor = $p.Border; $ch.BackColor = $p.Button; $ch.ForeColor = $p.Fore }
-      } elseif ($ch -is [System.Windows.Forms.TextBoxBase] -or $ch -is [System.Windows.Forms.ComboBox] -or $ch -is [System.Windows.Forms.ListView] -or $ch -is [System.Windows.Forms.NumericUpDown]) {
+      } elseif ($ch -is [System.Windows.Forms.ComboBox]) {
+        Set-InputTheme $ch
+      } elseif ($ch -is [System.Windows.Forms.CheckBox]) {
+        $ch.BackColor = $p.Back; Set-InputTheme $ch
+      } elseif ($ch -is [System.Windows.Forms.TextBoxBase] -or $ch -is [System.Windows.Forms.ListView]) {
         $ch.BackColor = $p.Input; $ch.ForeColor = $p.Fore
+        $ch.Add_HandleCreated({ param($s, $e) Set-NativeTheme $s $(if ($script:pal.Light) { 'Explorer' } else { 'DarkMode_Explorer' }) })   # dark scroll bars
+        if ($ch.IsHandleCreated) { Set-NativeTheme $ch $(if ($p.Light) { 'Explorer' } else { 'DarkMode_Explorer' }) }
       } else { $ch.BackColor = $p.Back; $ch.ForeColor = $p.Fore }
     }
   }
@@ -1218,9 +1488,10 @@ function Show-BookmarkEditor($Base, $All) {
   $ed.VpnNames = @($profs | ForEach-Object { $_.Name })
   foreach ($p in $profs) { [void]$ed.Vpn.Items.Add("$($p.Display)  [$($p.Host)]") }
   $ed.User = New-DialogText; $ed.Path = New-DialogText; $ed.Key = New-DialogText; $ed.Desc = New-DialogText; $ed.Tags = New-DialogText
-  $ed.Timeout = New-Object System.Windows.Forms.NumericUpDown
-  $ed.Timeout.Minimum = 1; $ed.Timeout.Maximum = 600; $ed.Timeout.Value = 30; $ed.Timeout.Width = (S 90)
-  $ed.Timeout.Margin = New-Object System.Windows.Forms.Padding(0, (S 3), 0, (S 3))
+  # Digits-only text box (1-600, checked on save): a NumericUpDown spin button cannot be themed dark and stays white
+  $ed.Timeout = New-DialogText 90
+  $ed.Timeout.Text = '30'; $ed.Timeout.MaxLength = 3
+  $ed.Timeout.Add_KeyPress({ param($s, $e) if (-not [char]::IsDigit($e.KeyChar) -and -not [char]::IsControl($e.KeyChar)) { $e.Handled = $true } })
   $ed.Auto = New-Object System.Windows.Forms.CheckBox
   $ed.Auto.Text = '필요하면 VPN을 자동으로 연결'; $ed.Auto.AutoSize = $true; $ed.Auto.Checked = $true
   $script:ed = $ed
@@ -1243,7 +1514,7 @@ function Show-BookmarkEditor($Base, $All) {
     if ($bp) { $ed.Vpn.SelectedIndex = [array]::IndexOf($ed.VpnNames, $bp.Name) }
     $ed.User.Text = $Base.user; $ed.Path.Text = $Base.path; $ed.Key.Text = $Base.sshKey
     $ed.Desc.Text = $Base.description; $ed.Tags.Text = (@($Base.tags) -join ',')
-    $ed.Timeout.Value = [Math]::Min(600, [Math]::Max(1, [int]$Base.connectTimeout))
+    $ed.Timeout.Text = [string][Math]::Min(600, [Math]::Max(1, [int]$Base.connectTimeout))
     $ed.Auto.Checked = [bool]$Base.autoConnect
   } else {
     $ed.Proto.SelectedIndex = 0
@@ -1284,7 +1555,7 @@ function Show-BookmarkEditor($Base, $All) {
           name = $e.Name.Text; host = $e.Host.Text; protocol = [string]$e.Proto.SelectedItem; port = $e.Port.Text
           vpn = $(if ($vi -ge 0) { $e.VpnNames[$vi] } else { '' }); user = $e.User.Text
           path = $(if ($e.Path.Enabled) { $e.Path.Text } else { '' }); sshKey = $(if ($e.Key.Enabled) { $e.Key.Text } else { '' })
-          description = $e.Desc.Text; tags = $e.Tags.Text; connectTimeout = [string]$e.Timeout.Value; autoConnect = $e.Auto.Checked
+          description = $e.Desc.Text; tags = $e.Tags.Text; connectTimeout = [string]$e.Timeout.Text; autoConnect = $e.Auto.Checked
         }
         $rec = New-BookmarkFromFields $e.Base $f $e.Profiles $e.All
         $new = if ($e.Base) { @($e.All | ForEach-Object { if ($_.id -ieq $e.Base.id) { $rec } else { $_ } }) } else { @($e.All) + $rec }
@@ -1377,7 +1648,7 @@ function Show-BookmarkManager {
   $list = New-Object System.Windows.Forms.ListView
   $list.Dock = 'Fill'; $list.View = 'Details'; $list.FullRowSelect = $true; $list.MultiSelect = $false; $list.HideSelection = $false
   foreach ($c in @(@('이름', 180), @('대상', 200), @('종류', 70), @('VPN 프로필', 170), @('자동 연결', 80))) { [void]$list.Columns.Add($c[0], (S $c[1])) }
-  Set-DoubleBuffered $list
+  Set-DoubleBuffered $list; Initialize-ListViewHeader $list
   $bar = New-Object System.Windows.Forms.FlowLayoutPanel
   $bar.Dock = 'Fill'; $bar.AutoSize = $true; $bar.Margin = New-Object System.Windows.Forms.Padding(0, (S 6), 0, 0)
   $mk = {
@@ -1468,6 +1739,7 @@ function Update-All([switch]$Force) {
     if ($isAdmin) { $lblStatus.Text = "갱신 $(Get-Date -Format 'HH:mm:ss')" }
     else { $lblStatus.Text = '관리자 권한이 아니어서 보기 전용입니다.' }
   }
+  if ($script:installIssue) { $lblStatus.Text = $script:installIssue }
   if ($script:bmError) { $msg = '북마크 파일 오류: ' + $script:bmError; $lblStatus.Text = $msg.Substring(0, [Math]::Min(150, $msg.Length)) }
   Rebuild-Menu
   Update-Buttons
@@ -1537,14 +1809,41 @@ $form.Add_KeyDown({
     elseif ($e.KeyCode -eq 'Delete' -and -not $inText -and $form.ActiveControl -eq $lv) { $e.Handled = $true; $e.SuppressKeyPress = $true; if ($btnDisconnect.Enabled) { $btnDisconnect.PerformClick() } }
   })
 
+# Test hook helper: bitmap of a window. Screen copy first (shows what the user sees); when the desktop is locked / on a secure
+# desktop CopyFromScreen throws, then the control paints itself (DrawToBitmap).
+function Get-WindowBitmap($ctrl) {
+  $r = $ctrl.Bounds
+  $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
+  try {
+    $gr = [System.Drawing.Graphics]::FromImage($bmp)
+    try { $gr.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size) } finally { $gr.Dispose() }
+  } catch { $ctrl.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $r.Width, $r.Height))) }
+  return $bmp
+}
+
 # Test hook helper: PNG of a window (OCSG_TRAY_SNAPSHOT only)
 function Save-WindowShot($ctrl, [string]$tag) {
   $theme = if ($script:isLight) { 'light' } else { 'dark' }
-  $r = $ctrl.Bounds
-  $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
-  $gr = [System.Drawing.Graphics]::FromImage($bmp)
-  $gr.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $gr.Dispose()
+  $bmp = Get-WindowBitmap $ctrl
   $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('tray-{0}-{1}x-{2}.png' -f $theme, $script:uiScale, $tag)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+}
+
+# Test hook: colour of the rendered column header (first column and the far right) of each list, as #RRGGBB
+function Get-HeaderPixels {
+  $o = [ordered]@{}
+  foreach ($pair in @(@('profiles', $lv), @('bookmarks', $lvBm))) {
+    $v = $pair[1]
+    if ($v.Width -le 0 -or $v.Height -le 0) { continue }
+    $bmp = New-Object System.Drawing.Bitmap($v.Width, $v.Height)
+    try {
+      $v.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $v.Width, $v.Height)))
+      $hx = { param($c) '#{0:X2}{1:X2}{2:X2}' -f $c.R, $c.G, $c.B }
+      $y = [Math]::Max(3, [int]((S 4)))
+      if ($env:OCSG_TRAY_SNAPSHOT) { $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('header-{0}.bmp' -f $pair[0])), [System.Drawing.Imaging.ImageFormat]::Bmp) }
+      $o[$pair[0]] = @{ left = (& $hx $bmp.GetPixel((S 40), $y)); right = (& $hx $bmp.GetPixel($v.ClientSize.Width - (S 6), $y)); lastColumnRight = ($v.Columns[$v.Columns.Count - 1].Width + 0); clientWidth = $v.ClientSize.Width }
+    } catch { $o[$pair[0]] = @{ error = $_.Exception.Message } } finally { $bmp.Dispose() }
+  }
+  return $o
 }
 
 # Test hook: window state as JSON (works on a locked desktop where screenshots only show the lock screen)
@@ -1558,15 +1857,62 @@ function Save-TrayState([string]$tag, [hashtable]$extra = @{}) {
       if ($g -is [System.Windows.Forms.ToolStripMenuItem] -and $g.HasDropDownItems) { $groups += ("{0} => {1}" -f $g.Text, ((& $menuText $g.DropDownItems) -join ' ; ')) }
     }
   }
+  $profMenu = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.HasDropDownItems -and $_.Text -notlike '북마크*' } | ForEach-Object { '{0} => {1}' -f $_.Text, ((& $menuText $_.DropDownItems) -join ' ; ') })
   $o = [ordered]@{
     tag = $tag; view = $script:viewMode; scale = $script:uiScale
     profileRows = (& $rows $lv); bookmarkRows = (& $rows $lvBm); bookmarkKeys = @($lvBm.Items | ForEach-Object { $_.ImageKey })
     bookmarkListVisible = $lvBm.Visible; profileListVisible = $lv.Visible
     quickConnectVisible = $btnBmOpen.Visible; quickConnectEnabled = $btnBmOpen.Enabled; manageVisible = $btnBmManage.Visible
     menuTop = (& $menuText $menu.Items); menuBookmarkGroups = $groups
+    installIssue = [string]$script:installIssue; legacyCleaned = [int]$script:legacyCleaned
+    headerPixels = (Get-HeaderPixels); menuProfileGroups = @($profMenu); menuRenderer = $menu.Renderer.GetType().Name
   }
   foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }
   [System.IO.File]::WriteAllText((Join-Path $env:OCSG_TRAY_SNAPSHOT "state-$tag.json"), ($o | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# Test hook: layout audit of a window at the current (simulated) DPI scale.
+# Reports controls that extend outside their parent, overlapping siblings, text wider/taller than its control,
+# and status-bar items pushed out of the main strip. An empty result means no overlap / clipping was detected.
+function Get-LayoutIssues($root) {
+  $issues = New-Object System.Collections.ArrayList
+  $name = { param($c) $t = [string]$c.Text; if ($t.Length -gt 16) { $t = $t.Substring(0, 16) }; ('{0}[{1}]' -f $c.GetType().Name, $t) }
+  $walk = $null
+  $walk = {
+    param($parent)
+    $kids = @($parent.Controls | Where-Object { $_.Visible })
+    $client = $parent.ClientRectangle
+    foreach ($c in $kids) {
+      $b = $c.Bounds
+      if ($c.Dock -eq 'None' -and ($b.Left -lt -1 -or $b.Top -lt -1 -or $b.Right -gt ($client.Width + 1) -or $b.Bottom -gt ($client.Height + 1))) {
+        if (-not ($parent -is [System.Windows.Forms.ScrollableControl] -and $parent.AutoScroll)) { [void]$issues.Add(("outside: {0} {1} not inside {2} {3}x{4}" -f (& $name $c), $b, (& $name $parent), $client.Width, $client.Height)) }
+      }
+      # AutoSize controls were sized to their text by WinForms itself (a cut-off would show up as 'outside'); only fixed-size ones are measured
+      if (($c -is [System.Windows.Forms.ButtonBase] -or $c -is [System.Windows.Forms.Label]) -and $c.Text -and -not $c.AutoSize) {
+        $m = [System.Windows.Forms.TextRenderer]::MeasureText($c.Text, $c.Font, (New-Object System.Drawing.Size(65535, 65535)), [System.Windows.Forms.TextFormatFlags]::NoPadding)
+        if ($m.Width -gt $c.ClientSize.Width -or $m.Height -gt $c.ClientSize.Height) {
+          [void]$issues.Add(("clipped: {0} text {1}x{2} > client {3}x{4}" -f (& $name $c), $m.Width, $m.Height, $c.ClientSize.Width, $c.ClientSize.Height))
+        }
+      }
+    }
+    $free = @($kids | Where-Object { $_.Dock -eq 'None' })
+    for ($i = 0; $i -lt $free.Count; $i++) {
+      for ($j = $i + 1; $j -lt $free.Count; $j++) {
+        if ($free[$i].Bounds.IntersectsWith($free[$j].Bounds)) { [void]$issues.Add(("overlap: {0} x {1} in {2}" -f (& $name $free[$i]), (& $name $free[$j]), (& $name $parent))) }
+      }
+    }
+    foreach ($c in $kids) { if ($c -is [System.Windows.Forms.SplitContainer]) { & $walk $c.Panel1; & $walk $c.Panel2 } else { & $walk $c } }
+  }
+  & $walk $root
+  foreach ($ss in @($root.Controls | Where-Object { $_ -is [System.Windows.Forms.StatusStrip] })) {
+    $items = @($ss.Items | Where-Object { $_.Visible })
+    foreach ($it in $items) {
+      if ($it.Placement -ne 'Main') { [void]$issues.Add(("status item pushed out: {0} ({1})" -f $it.Text, $it.Placement)) }
+      elseif ($it.Bounds.Right -gt ($ss.ClientRectangle.Width + 1)) { [void]$issues.Add(("status item outside: {0}" -f $it.Text)) }
+    }
+    for ($i = 0; $i -lt $items.Count; $i++) { for ($j = $i + 1; $j -lt $items.Count; $j++) { if ($items[$i].Placement -eq 'Main' -and $items[$j].Placement -eq 'Main' -and $items[$i].Bounds.IntersectsWith($items[$j].Bounds)) { [void]$issues.Add(("status items overlap: {0} x {1}" -f $items[$i].Text, $items[$j].Text)) } } }
+  }
+  return $issues.ToArray()   # callers wrap the call in @() so that 0 or 1 results are still arrays
 }
 
 $tray.Add_MouseClick({ if ($_.Button -eq 'Left') { Show-Main } })
@@ -1613,8 +1959,44 @@ $form.Add_Shown({
     $timer.Start(); $showTimer.Start()
     try { Update-All -Force } catch { $lblStatus.Text = "갱신 오류: $($_.Exception.Message)" }
     Set-WindowIcons (Get-OverallState $script:profiles $script:lastFailed)
+    # Test hook: OCSG_TRAY_SOAK=<cycles> (with OCSG_TRAY_SNAPSHOT=<dir>) runs an accelerated residency test: every cycle switches the view,
+    # rebuilds lists/menu/report, now and then re-applies the theme, hides/shows the window and opens the manager dialog.
+    # Handle / GDI / USER / memory samples go to soak.json (tests	ools\Measure-TrayResidency.ps1, Tray.Tests.ps1)
+    if ($env:OCSG_TRAY_SOAK -and $env:OCSG_TRAY_SNAPSHOT) {
+      $script:soak = @{ n = 0; total = [int]$env:OCSG_TRAY_SOAK; samples = (New-Object System.Collections.ArrayList); dialogs = 0 }
+      $soakT = New-Object System.Windows.Forms.Timer
+      $soakT.Interval = 40
+      $soakT.Add_Tick({
+          param($sender, $ea)
+          $sender.Stop()
+          try {
+            $script:soak.n++
+            $n = $script:soak.n
+            $toBm = ($n % 2 -eq 1)
+            if ($toBm) { $rbBookmarks.Checked = $true } else { $rbProfiles.Checked = $true }
+            Update-All -Force
+            if ($n % 7 -eq 0) { $script:isLight = -not $script:isLight; $script:pal = Get-ThemePalette $script:isLight; Apply-Theme }
+            if ($n % 5 -eq 0) { $form.Hide(); Show-Main }
+            if ($n % 15 -eq 0) { $script:dlgHook = { param($d) $d.Close() }; Show-BookmarkManager; $script:soak.dialogs++ }
+            [System.Windows.Forms.Application]::DoEvents()
+            if ($n % 10 -eq 0) {
+              [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+              $pr = [System.Diagnostics.Process]::GetCurrentProcess(); $pr.Refresh()
+              [void]$script:soak.samples.Add([ordered]@{
+                  cycle = $n; handles = $pr.HandleCount; gdi = [int][OcsgTray.Native]::GetGuiResources($pr.Handle, 0); user = [int][OcsgTray.Native]::GetGuiResources($pr.Handle, 1)
+                  privateMB = [math]::Round($pr.PrivateMemorySize64 / 1MB, 1); workingSetMB = [math]::Round($pr.WorkingSet64 / 1MB, 1)
+                  managedMB = [math]::Round([GC]::GetTotalMemory($false) / 1MB, 1); threads = $pr.Threads.Count })
+            }
+          } catch { [System.IO.File]::AppendAllText($script:errLog, "soak: $($_ | Out-String)`r`n") }
+          if ($script:soak.n -ge $script:soak.total) {
+            [System.IO.File]::WriteAllText((Join-Path $env:OCSG_TRAY_SNAPSHOT 'soak.json'), ([ordered]@{ cycles = $script:soak.n; dialogs = $script:soak.dialogs; samples = @($script:soak.samples) } | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+            Exit-Tray
+          } else { $sender.Start() }
+        })
+      $soakT.Start()
+    }
     # Test hook: OCSG_TRAY_SNAPSHOT=<dir> saves a screenshot of the window and exits (used by tests/tools only)
-    if ($env:OCSG_TRAY_SNAPSHOT) {
+    elseif ($env:OCSG_TRAY_SNAPSHOT) {
       $snap = New-Object System.Windows.Forms.Timer
       $snap.Interval = 3000
       $snap.Add_Tick({
@@ -1625,26 +2007,33 @@ $form.Add_Shown({
             $theme = if ($script:isLight) { 'light' } else { 'dark' }
             $shot = {
               param($tag)
-              $r = $form.Bounds
-              $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
-              $gr = [System.Drawing.Graphics]::FromImage($bmp)
-              $gr.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $gr.Dispose()
+              $bmp = Get-WindowBitmap $form
               $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('tray-{0}-{1}x-{2}.png' -f $theme, $script:uiScale, $tag)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
             }
             & $shot 'normal'
+            Save-TrayState 'normal' @{ layoutIssues = @(Get-LayoutIssues $form) }
             # Smallest allowed window with a very long lookup result: nothing may overlap
             $txtLookRes.Text = '203.0.113.45 → 일반 네트워크 · 이더넷 [회사 내부망 Corporate-Network-Segment-A] · 출발 IP 192.168.100.123 → 게이트웨이 192.168.100.1 (매우 긴 결과 텍스트 줄바꿈 확인용)'
             $form.Size = $form.MinimumSize; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 500
             & $shot 'min'
+            Save-TrayState 'min' @{ layoutIssues = @(Get-LayoutIssues $form) }
             # Bookmark view, management dialog and editor dialog
             $form.Size = New-Object System.Drawing.Size((S 780), (S 640)); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300
             $rbBookmarks.Checked = $true; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 800
             & $shot 'bookmarks'
-            Save-TrayState 'bookmarks'
+            Save-TrayState 'bookmarks' @{ layoutIssues = @(Get-LayoutIssues $form) }
+            # Tray context menu: top level (hover on the profile entry) and its cascading submenu
+            $menu.Show($form, (New-Object System.Drawing.Point((S 60), (S 60)))); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400
+            $profItem = @($menu.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.HasDropDownItems } | Select-Object -First 1)
+            if ($profItem.Count -gt 0) { $profItem[0].Select(); $profItem[0].ShowDropDown(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400 }
+            Save-WindowShot $menu 'menu'
+            if ($profItem.Count -gt 0) { Save-WindowShot $profItem[0].DropDown 'menusub' }
+            $menu.Close(); [System.Windows.Forms.Application]::DoEvents()
             # Scripted add + edit through the real dialogs and handlers (also proves the store is written)
             $script:dlgHook = {
               param($d)
               Save-WindowShot $d 'manager'
+              Save-TrayState 'managerwin' @{ layoutIssues = @(Get-LayoutIssues $d) }
               $m = $script:mg
               $before = @($m.List.Items | ForEach-Object { ($_.SubItems | ForEach-Object { $_.Text }) -join '|' })
               $script:dlgHook = {
@@ -1657,7 +2046,9 @@ $form.Add_Shown({
                 $e.Tags.Text = 'a,b'
                 $dump = @{ editorProtocols = (@($e.Proto.Items) -join ','); editorVpnItems = $e.Vpn.Items.Count; editorVpnIndex = $e.Vpn.SelectedIndex
                            editorPortAfterHttps = $e.Port.Text; editorPathEnabled = $e.Path.Enabled; editorKeyEnabled = $e.Key.Enabled
-                           editorBounds = "$($e2.Width)x$($e2.Height)"; managerBefore = ($before -join ' ; ') }
+                           editorProtoBack = ('#{0:X2}{1:X2}{2:X2}' -f $e.Proto.BackColor.R, $e.Proto.BackColor.G, $e.Proto.BackColor.B); editorVpnBack = ('#{0:X2}{1:X2}{2:X2}' -f $e.Vpn.BackColor.R, $e.Vpn.BackColor.G, $e.Vpn.BackColor.B)
+                           editorTimeoutType = $e.Timeout.GetType().Name; editorAutoFlat = [string]$e.Auto.FlatStyle; mainAutoFlat = [string]$chkAuto.FlatStyle
+                           editorBounds = "$($e2.Width)x$($e2.Height)"; managerBefore = ($before -join ' ; '); layoutIssues = @(Get-LayoutIssues $e2) }
                 Save-TrayState 'editor' $dump
                 $e2.AcceptButton.PerformClick()
               }
@@ -1678,6 +2069,22 @@ $form.Add_Shown({
   })
 $chkAuto.Checked = Test-AutoStart
 
+# Run once at start: tell the user about missing installation files and clean legacy text logs of every profile.
+function Invoke-StartupSelfCheck {
+  $script:installIssue = ''; $script:legacyCleaned = 0
+  $iss = @(Get-TrayInstallIssues $PSScriptRoot)
+  if ($iss.Count -gt 0) {
+    $script:installIssue = "설치 파일 누락: $($iss -join ', ') - 관리자 PowerShell에서 'openconnectsg upgrade --force' 를 실행하세요."
+    try { $tray.ShowBalloonTip(6000, 'OpenConnectSg', $script:installIssue, 'Warning') } catch { }
+  }
+  if ($isAdmin -and (Test-Path -LiteralPath $root)) {
+    foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+      if (@(Clear-LegacyLogs $d.FullName).Count -gt 0) { $script:legacyCleaned++ }
+    }
+  }
+}
+
+try { Invoke-StartupSelfCheck } catch { }
 if ($Hidden) {
   # Build state without showing the window
   $timer.Start(); $showTimer.Start(); Update-All -Force

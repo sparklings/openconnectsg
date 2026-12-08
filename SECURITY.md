@@ -4,7 +4,7 @@
 
 | Version | Supported | Security Updates |
 |---|---|---|
-| 1.2.x (latest: 1.2.0) | :white_check_mark: | Active support |
+| 1.2.x (latest: 1.2.1) | :white_check_mark: | Active support |
 | 1.1.x | :white_check_mark: | Active support |
 | 1.0.x | :white_check_mark: | Active support |
 | 0.1.x | :white_check_mark: | Active support |

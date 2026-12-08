@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11%2FServer-blue.svg)]()
 [![Shell: PowerShell 5.1+](https://img.shields.io/badge/PowerShell-5.1%2B-blue.svg)]()
-[![Version: v1.2.0](https://img.shields.io/badge/Version-v1.2.0-green.svg)](CHANGELOG.md)
+[![Version: v1.2.1](https://img.shields.io/badge/Version-v1.2.1-green.svg)](CHANGELOG.md)
 
 ---
 
@@ -38,7 +38,7 @@
 | **icacls 접근 제어 가이드** | `icacls.exe`<br>`NTFS DACL` | [icacls 접근 제어 가이드](docs/icacls-technical-guide.md)<br>NTFS 보안 모델, 상속 완전 차단(/inheritance:r), Well-Known SID 하드닝 |
 | **Windows 이벤트 로그 (EVTX)** | `Application` 채널 / `OpenConnectSg` 소스<br>`OpenConnectSg.xml` Custom View | [EVTX 기술 가이드](docs/evtx-technical-guide.md)<br>텍스트 로그 폐지, 인메모리 스트림 드레이너, EventID 체계, XPath/WEF 운영 |
 | **장애 진단 및 트러블슈팅** | Windows 이벤트 뷰어 / `openconnectsg logs` | [장애 진단 및 문제 해결 가이드](docs/troubleshooting.md)<br>이벤트 로그 분석법, Wintun 어댑터 0x102 타임아웃 해결, 계정 잠금 대응 |
-| **버전 및 변경 이력** | 전체 프로젝트 리포지토리 | [변경 이력 (CHANGELOG.md)](CHANGELOG.md)<br>버전별(v0.1.0 ~ v1.2.0) 추가/수정/보안 패치 및 산출물 추적 |
+| **버전 및 변경 이력** | 전체 프로젝트 리포지토리 | [변경 이력 (CHANGELOG.md)](CHANGELOG.md)<br>버전별(v0.1.0 ~ v1.2.1) 추가/수정/보안 패치 및 산출물 추적 |
 
 ---
 
@@ -71,7 +71,18 @@ openconnectsg tray
 > 현재 연결의 물리 네트워크 경로, VPN IP/DNS, Full/Split Tunnel 여부 및 서브넷 계층도 확인과 특정 주소 라우팅 조회를 지원합니다.
 > **호스트 북마크**: 목록 위 *호스트 북마크* 탭에서 더블클릭/`Enter`/**Quick Connect** 로 필요 시 VPN 연결 후 SSH·웹·RDP를 바로 실행하고, 트레이 우클릭 메뉴 **북마크 → [VPN 프로필] → 항목** 으로도 실행합니다. `Ctrl+B` 로 북마크 추가/수정/삭제 창을 엽니다.
 
-### 4) Routine VPN Operations
+### 4) Host Bookmarks (SSH / Web / RDP)
+접속 대상을 VPN 프로필에 매핑해 두면 한 번의 명령으로 "터널 확인 → (필요 시) 자동 연결 → 도달성 점검 → 클라이언트 실행"까지 수행합니다.
+```powershell
+openconnectsg bm add -Name "Prod Web 01" -Host 10.20.1.15 -Proto ssh -User ops -Vpn office
+openconnectsg bm add -Name Wiki -Host wiki.corp -Proto https -Vpn office   # 옵션 없이 `bm add` 만 입력하면 대화형 마법사
+openconnectsg bm list                      # 북마크 목록 (ID/NAME/TARGET/PROTO/VPN/AUTO)
+openconnectsg open "Prod Web 01"           # 필요 시 VPN 연결 후 Windows Terminal(ssh) 실행
+openconnectsg open Wiki --dry-run          # 실행 없이 단계별 계획만 출력
+```
+> 북마크는 `%LOCALAPPDATA%\OpenConnectSg\bookmarks.json` 에 저장되며 비밀번호는 저장하지 않습니다. 트레이 GUI(`Ctrl+B`)에서도 동일한 저장소를 편집할 수 있습니다. 전체 문법은 [서브커맨드 매뉴얼 3.15](docs/subcommand-manual.md#315-bookmark--bm--open-host-bookmarks), 구조는 [아키텍처 6장](docs/architecture.md)을 참고하세요.
+
+### 5) Routine VPN Operations
 ```powershell
 openconnectsg list                 # 등록된 프로필 목록 및 연결 상태 확인
 openconnectsg connect 1            # 1번 프로필로 연결 (기존 활성 터널 자동 해제)
@@ -101,7 +112,7 @@ openconnectsg logs --level error   # Windows 이벤트 로그에서 오류 조�
 | `openconnectsg remove <p>` | `rm`, `delete` | 프로필 구성 삭제 및 Windows 서비스 영구 등록 해제 |
 | `openconnectsg upgrade [<p>]` | `update` | 최신 소스로 바이너리 업그레이드 및 버전 검증 (`--force` 지원) |
 | `openconnectsg uninstall [<s\>]` | `un`, `purge` | 도구 제거 (범위: `app` 앱 전용 삭제, `full` 전체 완전 삭제) |
-| `openconnectsg version` | `-v` | 현재 버전 및 시스템 정보 출력 (`1.2.0`) |
+| `openconnectsg version` | `-v` | 현재 버전 및 시스템 정보 출력 (`1.2.1`) |
 | `openconnectsg banner` | - | 웰컴 Slant ASCII Figlet 배너 출력 |
 | `openconnectsg help` | `-h` | CLI 도움말 및 배너 출력 |
 
@@ -109,7 +120,14 @@ openconnectsg logs --level error   # Windows 이벤트 로그에서 오류 조�
 
 ---
 
-## Latest Release Information (v1.2.0)
+## Latest Release Information (v1.2.1)
+
+* **설치 자가 점검 ([#23](https://github.com/sparklings/openconnectsg/issues/23), [#27](https://github.com/sparklings/openconnectsg/issues/27))**: `openconnectsg version`이 *Install check* 줄로 누락 파일(CLI·트레이·북마크 라이브러리·아이콘)을 알려 주고, `upgrade`는 누락이 있으면 재설치하며, `bookmark`/`open`은 누락 시 `upgrade --force` 안내로 중단합니다. 트레이는 시작 시 레거시 `logs\` 폴더/NSSM 로그 값을 정리하고 누락 파일을 상태 표시줄에 알립니다.
+* **트레이 GUI 개선 ([#30](https://github.com/sparklings/openconnectsg/issues/30), [#31](https://github.com/sparklings/openconnectsg/issues/31), [#32](https://github.com/sparklings/openconnectsg/issues/32))**: 다크 테마의 목록 헤더·입력 컨트롤·스크롤 바, Windows 11 스타일 계단식 트레이 메뉴(프로필별 연결/해제 하위 메뉴), 메뉴 재구성 시 창 핸들이 누수되던 문제 수정.
+* **CLI 출력 ([#28](https://github.com/sparklings/openconnectsg/issues/28), [#29](https://github.com/sparklings/openconnectsg/issues/29))**: `help`의 긴 명령/설명 줄바꿈, 배너 `=` 줄 길이를 제목에 맞춤.
+* **검증 ([#11](https://github.com/sparklings/openconnectsg/issues/11))**: DPI(100/125/150/200%) 레이아웃 점검, 네트워크 전환 복구 테스트, 상주 점검 도구(`tests	ools\Measure-TrayResidency.ps1`), 북마크 아키텍처 문서.
+
+### 이전 릴리스 (v1.2.0)
 
 * **트레이 GUI 호스트 북마크 연동 ([#9](https://github.com/sparklings/openconnectsg/issues/9))**: 메인 창의 *호스트 북마크* 보기(상태·이름·대상·종류·VPN, 연결된 VPN의 대상 포트 응답 점검), **Quick Connect**(더블클릭/`Enter`) = 터널 확인 → 필요 시 자동 연결 → SSH·웹·RDP 실행, 트레이 우클릭 **북마크 → [VPN 프로필] → 항목**, `Ctrl+B` 북마크 추가/수정/삭제 창. CLI와 동일한 검증·저장소를 사용합니다.
 

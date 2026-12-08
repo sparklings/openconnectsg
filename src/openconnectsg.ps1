@@ -13,7 +13,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
-$script:Version = '1.2.0'
+$script:Version = '1.2.1'
 
 $programFiles = if ([string]::IsNullOrWhiteSpace($env:ProgramFiles)) { 'C:\Program Files' } else { $env:ProgramFiles }
 $ocRoot       = Join-Path $programFiles 'OpenConnect'
@@ -125,16 +125,28 @@ function Invoke-LogMigration {
 function Show-Banner {
   param([string]$SubTitle = "Windows Background Daemon & DPAPI Automation Wrapper")
   Write-Host ""
-  Write-Host "   ____                   ______                            __  _____      " -ForegroundColor Cyan
-  Write-Host "  / __ \____  ___  ____  / ____/___  ____  ____  ___  _____/ /_/ ___/____ _" -ForegroundColor Cyan
-  Write-Host " / / / / __ \/ _ \/ __ \/ /   / __ \/ __ \/ __ \/ _ \/ ___/ __/\__ \/ __ `/" -ForegroundColor Cyan
-  Write-Host "/ /_/ / /_/ /  __/ / / / /___/ /_/ / / / / / / /  __/ /__/ /_ ___/ / /_/ / " -ForegroundColor Cyan
-  Write-Host "\____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  " -ForegroundColor Cyan
-  Write-Host "    /_/                                                           /____/   " -ForegroundColor Cyan
-  Write-Host " ==============================================================================" -ForegroundColor DarkGray
-  Write-Host "  OpenConnectSg :: $SubTitle (v$script:Version)" -ForegroundColor White
-  Write-Host " ==============================================================================" -ForegroundColor DarkGray
+  Write-Host '   ____                   ______                            __  _____      ' -ForegroundColor Cyan
+  Write-Host '  / __ \____  ___  ____  / ____/___  ____  ____  ___  _____/ /_/ ___/____ _' -ForegroundColor Cyan
+  Write-Host ' / / / / __ \/ _ \/ __ \/ /   / __ \/ __ \/ __ \/ _ \/ ___/ __/\__ \/ __ `/' -ForegroundColor Cyan
+  Write-Host '/ /_/ / /_/ /  __/ / / / /___/ /_/ / / / / / / /  __/ /__/ /_ ___/ / /_/ / ' -ForegroundColor Cyan
+  Write-Host '\____/ .___/\___/_/ /_/\____/\____/_/ /_/_/ /_/\___/\___/\__//____/\__, /  ' -ForegroundColor Cyan
+  Write-Host '    /_/                                                           /____/   ' -ForegroundColor Cyan
+  # The rules follow the title length, so a long subtitle / version never sticks out past the "="
+  $title = "  OpenConnectSg :: $SubTitle (v$script:Version)"
+  $rule = ' ' + ('=' * [Math]::Max(78, $title.Length))
+  Write-Host $rule -ForegroundColor DarkGray
+  Write-Host $title -ForegroundColor White
+  Write-Host $rule -ForegroundColor DarkGray
   Write-Host ""
+}
+
+# Files every complete installation has next to openconnectsg.ps1. Returns the missing ones (empty = complete).
+# An upgrade started by an OLDER version only copies the files that version knew about, so new files can be missing afterwards.
+function Get-InstallIssues {
+  param([string]$BinDir)
+  $need = @('openconnectsg.ps1', 'openconnectsg.cmd', 'init-openconnectsg.ps1', 'openconnectsg-tray.ps1', 'openconnectsg-bookmarks.ps1',
+            'icons\ocsg-connected.ico', 'icons\ocsg-connecting.ico', 'icons\ocsg-disconnected.ico', 'icons\ocsg-error.ico')
+  return @($need | Where-Object { -not (Test-Path -LiteralPath (Join-Path $BinDir $_)) })
 }
 
 function Show-Version {
@@ -144,6 +156,12 @@ function Show-Version {
   Write-Host "  Profiles Path : $root" -ForegroundColor DarkCyan
   Write-Host "  Repository    : https://github.com/sparklings/openconnectsg" -ForegroundColor DarkCyan
   Write-Host "  Documentation : https://github.com/sparklings/openconnectsg#readme" -ForegroundColor DarkCyan
+  $issues = @(Get-InstallIssues $PSScriptRoot)
+  if ($issues.Count -eq 0) { Write-Host "  Install check : OK (all files present)" -ForegroundColor Green }
+  else {
+    Write-Host "  Install check : INCOMPLETE - missing: $($issues -join ', ')" -ForegroundColor Yellow
+    Write-Host "                  Fix: run 'openconnectsg upgrade --force' in an administrator PowerShell." -ForegroundColor Yellow
+  }
   Write-Host ""
 }
 
@@ -1121,9 +1139,8 @@ function Do-Upgrade {
     Write-Host "   Target Version    : openconnectsg $newVer (Current: $script:Version)" -ForegroundColor White
 
     $cmp = Compare-VersionString $script:Version $newVer
-    $missingComponents = (-not (Test-Path (Join-Path $binDir 'openconnectsg-tray.ps1'))) -or
-                         (-not (Test-Path (Join-Path $binDir 'init-openconnectsg.ps1'))) -or
-                         (-not (Test-Path (Join-Path $binDir 'openconnectsg.cmd')))
+    $installIssues = @(Get-InstallIssues $binDir)
+    $missingComponents = $installIssues.Count -gt 0
 
     if ($cmp -le 0 -and -not $force -and -not $missingComponents) {
       Write-Host "   Status            : Already up to date. No upgrade required." -ForegroundColor Green
@@ -1137,7 +1154,7 @@ function Do-Upgrade {
     }
 
     if ($missingComponents -and $cmp -le 0) {
-      Write-Host "   Notice            : Missing core components detected in $binDir. Deploying missing files..." -ForegroundColor Yellow
+      Write-Host "   Notice            : Missing files detected in ${binDir}: $($installIssues -join ', '). Deploying them..." -ForegroundColor Yellow
     } elseif ($force -and $cmp -le 0) {
       Write-Host "   Notice            : Force flag specified. Reinstalling version $newVer..." -ForegroundColor Yellow
     }
@@ -1508,43 +1525,89 @@ function Do-Tray {
   return 0
 }
 
+# Word-wrap plain text. First line starts with $FirstIndent, following lines with $NextIndent; a word longer than the
+# available width stays on its own line (never cut). Returns the lines.
+function Format-WrappedText {
+  param([string]$Text, [int]$Width = 120, [string]$FirstIndent = '', [string]$NextIndent = '')
+  $lines = New-Object System.Collections.ArrayList
+  $cur = $FirstIndent; $hasWord = $false
+  foreach ($w in @($Text -split '\s+' | Where-Object { $_ })) {
+    if ($hasWord -and ($cur.Length + 1 + $w.Length) -gt $Width) { [void]$lines.Add($cur); $cur = $NextIndent + $w }
+    elseif ($hasWord) { $cur = $cur + ' ' + $w }
+    else { $cur = $cur + $w }
+    $hasWord = $true
+  }
+  [void]$lines.Add($cur)
+  return $lines.ToArray()
+}
+
+# One Usage row: command in the left column, description from column $DescCol. When the command reaches into the
+# description column the description moves to the next line(s); long descriptions wrap and stay aligned.
+function Format-UsageRow {
+  param([string]$Command, [string]$Description, [int]$DescCol = 42, [int]$Width = 120)
+  $cmdLines = @(Format-WrappedText -Text $Command -Width $Width -FirstIndent '  ' -NextIndent '      ')
+  $pad = ' ' * $DescCol
+  $descLines = @(Format-WrappedText -Text $Description -Width $Width -FirstIndent $pad -NextIndent $pad)
+  $fits = ($cmdLines.Count -eq 1) -and ($cmdLines[0].Length -le ($DescCol - 2))
+  if ($fits) {
+    $descLines[0] = $cmdLines[0].PadRight($DescCol) + $descLines[0].Substring($DescCol)
+    return $descLines
+  }
+  return @($cmdLines) + @($descLines)
+}
+
 function Show-Usage {
   Show-Banner "Command Line Interface Reference"
-  $usage = @'
-Usage:
-  openconnectsg                           List profiles (= list, * indicates default)
-  openconnectsg list                      List all profiles and status
-  openconnectsg status [<profile>]        Show detailed status of a profile
-  openconnectsg connect [<profile>] [--debug] Connect to profile (--debug streams raw openconnect output, no files)
-  openconnectsg disconnect [<profile|all>] Disconnect profile (or all active tunnels)
-  openconnectsg setup                     Add new profile via interactive wizard
-  openconnectsg logs [<profile>] [--tail n] [--level error|warn] [--gui] [--raw]  Show Windows Event Log entries
-  openconnectsg tray                      Open the tray GUI (connect/disconnect, network view)
-  openconnectsg bookmark <list|add|edit|remove|show> Manage host bookmarks (alias: bm; see 'bookmark help')
-  openconnectsg open <bookmark> [--no-connect] [--dry-run]  Connect the mapped VPN and start SSH/Web/RDP client
-  openconnectsg alias <profile> <alias>   Assign friendly alias to profile
-  openconnectsg default <profile>         Set default profile
-  openconnectsg remove <profile>          Remove profile and unregister Windows service
-  openconnectsg upgrade [<source>] [--force] Upgrade openconnectsg system binaries (skip if current)
-  openconnectsg uninstall [<scope>]       Uninstall openconnectsg (scope: app or full)
-  openconnectsg version                   Display tool version and system details
-  openconnectsg banner                    Display welcome ASCII banner
-  openconnectsg help                      Display this help screen
-
-Aliases:
-  ls -> list, up/start -> connect, down/stop -> disconnect, gui -> tray, log -> logs, add -> setup, rm -> remove, un/purge -> uninstall, update -> upgrade, bm -> bookmark
-
-Identifier:
-  <profile> = Index (#) | Alias | Account name | Service name substring
-  <scope>   = app (openconnectsg only) | full (purge CLI & NSSM)
-'@
-  Write-Host $usage
+  $rows = @(
+    @('openconnectsg', 'List profiles (= list, * indicates default)'),
+    @('openconnectsg list', 'List all profiles and status'),
+    @('openconnectsg status [<profile>]', 'Show detailed status of a profile'),
+    @('openconnectsg connect [<profile>] [--debug]', 'Connect to profile (--debug streams raw openconnect output, no files)'),
+    @('openconnectsg disconnect [<profile|all>]', 'Disconnect profile (or all active tunnels)'),
+    @('openconnectsg setup', 'Add new profile via interactive wizard'),
+    @('openconnectsg logs [<profile>] [--tail n] [--level error|warn] [--gui] [--raw]', 'Show Windows Event Log entries'),
+    @('openconnectsg tray', 'Open the tray GUI (connect/disconnect, network view)'),
+    @('openconnectsg bookmark <list|add|edit|remove|show>', "Manage host bookmarks (alias: bm; see 'bookmark help')"),
+    @('openconnectsg open <bookmark> [--no-connect] [--dry-run]', 'Connect the mapped VPN and start SSH/Web/RDP client'),
+    @('openconnectsg alias <profile> <alias>', 'Assign friendly alias to profile'),
+    @('openconnectsg default <profile>', 'Set default profile'),
+    @('openconnectsg remove <profile>', 'Remove profile and unregister Windows service'),
+    @('openconnectsg upgrade [<source>] [--force]', 'Upgrade openconnectsg system binaries (skip if current)'),
+    @('openconnectsg uninstall [<scope>]', 'Uninstall openconnectsg (scope: app or full)'),
+    @('openconnectsg version', 'Display tool version and system details'),
+    @('openconnectsg banner', 'Display welcome ASCII banner'),
+    @('openconnectsg help', 'Display this help screen')
+  )
+  # Wrap at the console width (redirected output / unknown width: 120 columns, never wider)
+  $width = 120
+  try { $cw = [int]$Host.UI.RawUI.WindowSize.Width; if ($cw -ge 60) { $width = [Math]::Min($cw - 1, 120) } } catch { }
+  Write-Host 'Usage:'
+  foreach ($r in $rows) { foreach ($l in (Format-UsageRow -Command $r[0] -Description $r[1] -Width $width)) { Write-Host $l } }
+  Write-Host ''
+  Write-Host 'Aliases:'
+  $aliases = 'ls -> list, up/start -> connect, down/stop -> disconnect, gui -> tray, log -> logs, add -> setup, rm -> remove, un/purge -> uninstall, update -> upgrade, bm -> bookmark'
+  foreach ($l in (Format-WrappedText -Text $aliases -Width $width -FirstIndent '  ' -NextIndent '  ')) { Write-Host $l }
+  Write-Host ''
+  Write-Host 'Identifier:'
+  Write-Host '  <profile> = Index (#) | Alias | Account name | Service name substring'
+  Write-Host '  <scope>   = app (openconnectsg only) | full (purge CLI & NSSM)'
 }
 
 # --- Host bookmarks module (functions only) ---
 $bookmarksLib = Join-Path $PSScriptRoot 'openconnectsg-bookmarks.ps1'
 if (-not (Test-Path $bookmarksLib)) { $bookmarksLib = Join-Path $binDir 'openconnectsg-bookmarks.ps1' }
 if (Test-Path $bookmarksLib) { . $bookmarksLib }
+
+# Bookmark commands need openconnectsg-bookmarks.ps1; an upgrade started by an older version may not have installed it.
+function Invoke-BookmarkCommand {
+  param([string[]]$Argv)
+  if (-not (Get-Command Do-Bookmark -ErrorAction SilentlyContinue)) {
+    Write-Host "Error: the host bookmark module (openconnectsg-bookmarks.ps1) is not installed next to openconnectsg.ps1." -ForegroundColor Red
+    Write-Host "       Run 'openconnectsg upgrade --force' in an administrator PowerShell to install the missing files." -ForegroundColor Yellow
+    return 1
+  }
+  return (Do-Bookmark $Argv)
+}
 
 # --- Entry point dispatch ---
 $action = if ($args.Count -ge 1) { [string]$args[0] } else { 'list' }
@@ -1581,10 +1644,10 @@ try {
     'un'           { $exitCode = Do-Uninstall  $a1 }
     'purge'        { $exitCode = Do-Uninstall  $a1 }
     'service-run'  { Do-ServiceRun $a1 } # Daemon runner invoked by Windows Service
-    'bookmark'     { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
-    'bookmarks'    { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
-    'bm'           { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
-    'open'         { $exitCode = Do-Bookmark (@('open') + @($args | Select-Object -Skip 1)) }
+    'bookmark'     { $exitCode = Invoke-BookmarkCommand @($args | Select-Object -Skip 1) }
+    'bookmarks'    { $exitCode = Invoke-BookmarkCommand @($args | Select-Object -Skip 1) }
+    'bm'           { $exitCode = Invoke-BookmarkCommand @($args | Select-Object -Skip 1) }
+    'open'         { $exitCode = Invoke-BookmarkCommand (@('open') + @($args | Select-Object -Skip 1)) }
     'tray'         { $exitCode = Do-Tray }
     'gui'          { $exitCode = Do-Tray }
     'version'      { Show-Version }
