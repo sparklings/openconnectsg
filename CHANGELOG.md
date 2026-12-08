@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed / Changed (tray UI, [#33](https://github.com/sparklings/openconnectsg/issues/33) / [#34](https://github.com/sparklings/openconnectsg/issues/34))
+- **Disabled buttons** (dark theme): the label is drawn in the palette's muted colour instead of the near-invisible system grey (contrast >= 4.5:1).
+- **Network information box**: a text change no longer switches redraw off while scrolling (the box could stay half painted, showing only the first lines); the box is repainted completely, and a different profile starts at the top instead of inheriting the scroll position.
+- **Tray menu**: item text is vertically centred (font ascent compensated for CJK fonts); the check mark is replaced by a *Colored-Dot* marker, a dot in the connected colour centred in the left gutter.
+- Test hooks: state dump reports the report box scroll/length and rendered pixels of the menu dot, text margins and disabled button contrast; tests assert them at every DPI scale.
+
 ---
 
 ## [1.2.1] - 2026-12-08

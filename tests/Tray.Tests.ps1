@@ -227,6 +227,10 @@ Describe 'Tray design rules (FR-06 ~ FR-09)' {
     $script:trayText | Should Match '0xCE'
     $script:trayText | Should Match '0xB6'
   }
+  It 'repaints the report box fully after a text change and never switches redraw off while scrolling it (#33)' {
+    $script:trayText | Should Match 'RedrawWindow\(\$h'
+    $script:trayText | Should Not Match '0x000B, \[IntPtr\]0'
+  }
   It 'uses a plain TextBox (not a RichTextBox) for the report so its scroll bars can follow the dark theme' {
     $script:trayText | Should Match '\$txt = New-Object System\.Windows\.Forms\.TextBox'
     $script:trayText | Should Not Match 'New-Object System\.Windows\.Forms\.RichTextBox'
@@ -414,6 +418,17 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         $b.headerPixels.profiles.right | Should Be $pnl
         $b.headerPixels.bookmarks.left | Should Be $pnl
         $b.headerPixels.bookmarks.right | Should Be $pnl
+        # Disabled buttons stay readable (#33): their text keeps a usable contrast against the button face
+        $db = $r.State['normal'].uiPixels.disabledButton
+        $db.enabled | Should Be $false
+        ([double]$db.contrast -ge $(if ($th -eq 'dark') { 4.0 } else { 2.5 })) | Should Be $true
+        # Tray menu (#34): connection marker is a dot in the connected colour, the text is vertically centred in its item
+        $mp = $r.State['menu'].uiPixels.menu
+        $mp.dot | Should Be $mp.dotExpected
+        ([Math]::Abs([int]$mp.textTopMargin - [int]$mp.textBottomMargin) -le [int]([Math]::Ceiling(4 * [double]$b.scale))) | Should Be $true
+        # Report box (#33): the text is in the control and starts at the first line
+        [int]$r.State['normal'].reportFirstVisibleLine | Should Be 0
+        [int]$r.State['normal'].reportLength | Should BeGreaterThan 20
         # Editor: protocol change sets the default port and enables the matching fields
         $e = $r.State['editor']
         $e.editorProtocols | Should Be 'ssh,http,https,rdp'
