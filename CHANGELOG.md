@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [1.2.0] - 2026-12-08
 
 ### Added (Tray GUI host bookmarks, [#9](https://github.com/sparklings/openconnectsg/issues/9))
 - **Bookmark view** in the main window (toggle *VPN 프로필 / 호스트 북마크*): status, name, target, kind and VPN of every bookmark, diff-updated like the profile list. VPN-connected bookmarks get an asynchronous TCP reachability check (responding / no response / checking); disconnected VPN and unregistered VPN are shown as such.

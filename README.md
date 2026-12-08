@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11%2FServer-blue.svg)]()
 [![Shell: PowerShell 5.1+](https://img.shields.io/badge/PowerShell-5.1%2B-blue.svg)]()
-[![Version: v1.1.0](https://img.shields.io/badge/Version-v1.1.0-green.svg)](CHANGELOG.md)
+[![Version: v1.2.0](https://img.shields.io/badge/Version-v1.2.0-green.svg)](CHANGELOG.md)
 
 ---
 
@@ -38,7 +38,7 @@
 | **icacls 접근 제어 가이드** | `icacls.exe`<br>`NTFS DACL` | [icacls 접근 제어 가이드](docs/icacls-technical-guide.md)<br>NTFS 보안 모델, 상속 완전 차단(/inheritance:r), Well-Known SID 하드닝 |
 | **Windows 이벤트 로그 (EVTX)** | `Application` 채널 / `OpenConnectSg` 소스<br>`OpenConnectSg.xml` Custom View | [EVTX 기술 가이드](docs/evtx-technical-guide.md)<br>텍스트 로그 폐지, 인메모리 스트림 드레이너, EventID 체계, XPath/WEF 운영 |
 | **장애 진단 및 트러블슈팅** | Windows 이벤트 뷰어 / `openconnectsg logs` | [장애 진단 및 문제 해결 가이드](docs/troubleshooting.md)<br>이벤트 로그 분석법, Wintun 어댑터 0x102 타임아웃 해결, 계정 잠금 대응 |
-| **버전 및 변경 이력** | 전체 프로젝트 리포지토리 | [변경 이력 (CHANGELOG.md)](CHANGELOG.md)<br>버전별(v0.1.0 ~ v1.1.0) 추가/수정/보안 패치 및 산출물 추적 |
+| **버전 및 변경 이력** | 전체 프로젝트 리포지토리 | [변경 이력 (CHANGELOG.md)](CHANGELOG.md)<br>버전별(v0.1.0 ~ v1.2.0) 추가/수정/보안 패치 및 산출물 추적 |
 
 ---
 
@@ -101,7 +101,7 @@ openconnectsg logs --level error   # Windows 이벤트 로그에서 오류 조�
 | `openconnectsg remove <p>` | `rm`, `delete` | 프로필 구성 삭제 및 Windows 서비스 영구 등록 해제 |
 | `openconnectsg upgrade [<p>]` | `update` | 최신 소스로 바이너리 업그레이드 및 버전 검증 (`--force` 지원) |
 | `openconnectsg uninstall [<s\>]` | `un`, `purge` | 도구 제거 (범위: `app` 앱 전용 삭제, `full` 전체 완전 삭제) |
-| `openconnectsg version` | `-v` | 현재 버전 및 시스템 정보 출력 (`1.1.0`) |
+| `openconnectsg version` | `-v` | 현재 버전 및 시스템 정보 출력 (`1.2.0`) |
 | `openconnectsg banner` | - | 웰컴 Slant ASCII Figlet 배너 출력 |
 | `openconnectsg help` | `-h` | CLI 도움말 및 배너 출력 |
 
@@ -109,7 +109,12 @@ openconnectsg logs --level error   # Windows 이벤트 로그에서 오류 조�
 
 ---
 
-## Latest Release Information (v1.1.0)
+## Latest Release Information (v1.2.0)
+
+* **트레이 GUI 호스트 북마크 연동 ([#9](https://github.com/sparklings/openconnectsg/issues/9))**: 메인 창의 *호스트 북마크* 보기(상태·이름·대상·종류·VPN, 연결된 VPN의 대상 포트 응답 점검), **Quick Connect**(더블클릭/`Enter`) = 터널 확인 → 필요 시 자동 연결 → SSH·웹·RDP 실행, 트레이 우클릭 **북마크 → [VPN 프로필] → 항목**, `Ctrl+B` 북마크 추가/수정/삭제 창. CLI와 동일한 검증·저장소를 사용합니다.
+
+### 이전 릴리스 (v1.1.0)
+
 
 * **호스트 북마크 ([#6](https://github.com/sparklings/openconnectsg/issues/6), [#7](https://github.com/sparklings/openconnectsg/issues/7), [#8](https://github.com/sparklings/openconnectsg/issues/8))**: 접속 대상(SSH/HTTP(S)/RDP)을 VPN 프로필에 매핑해 두고 `openconnectsg open <북마크>` 한 번으로 터널 확인 → (필요 시) 자동 연결 → 도달성 점검 → 클라이언트(`wt.exe`/`ssh.exe`, 기본 브라우저, `mstsc.exe`) 실행까지 수행합니다. `bookmark`(`bm`) `list/add/edit/remove/show`, 대화형 마법사, `--dry-run`/`--no-connect`/`--no-check`/`--yes` 지원. 비밀번호는 저장하지 않으며 입력은 화이트리스트로 검증합니다. 자세한 내용은 [서브커맨드 매뉴얼 3.15](docs/subcommand-manual.md).
 * **업그레이드 시 신규 모듈 배포**: `openconnectsg-bookmarks.ps1` 이 설치/`upgrade` 복사 목록에 포함됩니다. 트레이 GUI 연동은 v1.2.0([#9](https://github.com/sparklings/openconnectsg/issues/9))에서 제공됩니다.
