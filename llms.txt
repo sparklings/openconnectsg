@@ -22,6 +22,8 @@
 - `src/openconnectsg.ps1`: Primary CLI dispatcher and NSSM service daemon runner.
 - `src/openconnectsg.cmd`: System PATH wrapper for CMD and PowerShell invocation.
 - `src/init-openconnectsg.ps1`: Profile setup wizard with SHA256 binary checksum validation.
+- `src/openconnectsg-tray.ps1`: WinForms tray GUI (SplitContainer layout, light/dark theme, state icons from `src/icons/`).
+- `tests/`: Pester unit/integration tests; run `tests/Invoke-AllTests.ps1` before every push (CI is not used).
 - `install/install-openconnectsg.ps1`: One-click system installer deploying to `C:\Program Files\OpenConnect\bin`.
 - `docs/subcommand-manual.md`: Exhaustive CLI subcommand and alias reference manual.
 - `docs/install-guide.md`: Step-by-step deployment guide for online, offline, and air-gapped environments.

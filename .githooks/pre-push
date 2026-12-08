@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs the full Pester suite before every push; a failing test blocks the push.
+# Enable with: powershell -File tests/Install-GitHooks.ps1
+echo "[pre-push] running all tests ..."
+exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(dirname "$0")/../tests/Invoke-AllTests.ps1"

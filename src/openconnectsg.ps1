@@ -13,7 +13,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
-$script:Version = '1.0.5'
+$script:Version = '1.0.6'
 
 $programFiles = if ([string]::IsNullOrWhiteSpace($env:ProgramFiles)) { 'C:\Program Files' } else { $env:ProgramFiles }
 $ocRoot       = Join-Path $programFiles 'OpenConnect'
@@ -1150,6 +1150,8 @@ function Do-Upgrade {
     if (Test-Path $installPs1) { Copy-Item $installPs1 $binDir -Force }
     $trayPs1 = Join-Path $srcBin 'openconnectsg-tray.ps1'
     if (Test-Path $trayPs1)    { Copy-Item $trayPs1 $binDir -Force }
+    $iconsSrc = Join-Path $srcBin 'icons'
+    if (Test-Path $iconsSrc)   { Copy-Item $iconsSrc $binDir -Recurse -Force }   # tray state icons (.ico)
 
     # Deploy / update Start Menu shortcut for Tray GUI
     $targetTray = Join-Path $binDir 'openconnectsg-tray.ps1'
@@ -1162,7 +1164,8 @@ function Do-Upgrade {
         $lnk.Arguments  = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$targetTray`""
         $lnk.WorkingDirectory = $binDir
         $lnk.Description = 'OpenConnectSg VPN tray'
-        $lnk.IconLocation = "$env:SystemRoot\System32\shell32.dll,18"
+        $lnkIcon = Join-Path $binDir 'icons\ocsg-disconnected.ico'
+        $lnk.IconLocation = if (Test-Path $lnkIcon) { $lnkIcon } else { "$env:SystemRoot\System32\shell32.dll,18" }
         $lnk.Save()
         Write-Host "   Start Menu shortcut updated       : $lnkPath" -ForegroundColor Gray
       } catch { }

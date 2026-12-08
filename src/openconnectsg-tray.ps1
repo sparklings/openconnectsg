@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 
 $programFiles = if ([string]::IsNullOrWhiteSpace($env:ProgramFiles)) { 'C:\Program Files' } else { $env:ProgramFiles }
 $ocRoot      = Join-Path $programFiles 'OpenConnect'
-$root        = Join-Path $ocRoot 'profiles'
+$root        = if ($env:OCSG_TRAY_ROOT) { $env:OCSG_TRAY_ROOT } else { Join-Path $ocRoot 'profiles' }   # OCSG_TRAY_ROOT: test fixtures only
 $binDir      = Join-Path $ocRoot 'bin'
 $defaultFile = Join-Path $root 'default.txt'
 $cliPs1      = Join-Path $PSScriptRoot 'openconnectsg.ps1'
@@ -45,6 +45,11 @@ if (-not ('OcsgTray.Native' -as [type])) {
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr handle);
+[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+[DllImport("user32.dll", EntryPoint = "SendMessage")] public static extern IntPtr SendMessagePoint(IntPtr hWnd, int msg, IntPtr wParam, ref POINT lParam);
+[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int value, int size);
+[DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] public static extern int SetWindowTheme(IntPtr hWnd, string appName, string idList);
+[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 '@
 }
 [void][OcsgTray.Native]::ShowWindow([OcsgTray.Native]::GetConsoleWindow(), 0)
@@ -55,13 +60,13 @@ $script:errLog = Join-Path $env:TEMP 'openconnectsg-tray-error.log'
 [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
 [System.Windows.Forms.Application]::add_ThreadException({
     param($s, $e)
-    try { [System.IO.File]::AppendAllText($script:errLog, "$(Get-Date -Format 's') $($e.Exception | Out-String)`r`n") } catch { }
+    try { [System.IO.File]::AppendAllText($script:errLog, "$(Get-Date -Format 's') $($e.Exception.ToString())`r`n$($e.Exception.ErrorRecord.ScriptStackTrace)`r`n", [System.Text.Encoding]::UTF8) } catch { }
   })
 
-# --- Single instance: a second launch just brings the existing window to front ---
+# --- Single instance: a second launch just brings the existing window to front (OCSG_TRAY_INSTANCE: isolates test runs) ---
 $created = $false
-$script:mutex = New-Object System.Threading.Mutex($true, 'Local\OpenConnectSgTray', [ref]$created)
-$script:showEvt = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, 'Local\OpenConnectSgTrayShow')
+$script:mutex = New-Object System.Threading.Mutex($true, "Local\OpenConnectSgTray$($env:OCSG_TRAY_INSTANCE)", [ref]$created)
+$script:showEvt = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, "Local\OpenConnectSgTrayShow$($env:OCSG_TRAY_INSTANCE)")
 if (-not $created) { [void]$script:showEvt.Set(); exit }
 
 # ============================================================================
@@ -365,72 +370,204 @@ function Set-AutoStart([bool]$on) {
 }
 
 # ============================================================================
+#  UI helpers (pure / testable: no dependency on the form)
+# ============================================================================
+# Read a file that another process may still be writing (FileShare.ReadWrite avoids IOException).
+function Read-SharedText([string]$path) {
+  if (-not (Test-Path -LiteralPath $path)) { return '' }
+  $fs = $null
+  try {
+    $fs = New-Object System.IO.FileStream($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+    return $sr.ReadToEnd()
+  } catch { return '' }
+  finally { if ($fs) { $fs.Dispose() } }
+}
+
+# Texts of one profile row (state, profile, server, kind, auto-start). Used for diff updates.
+function Get-ListRowValues($p) {
+  return @((Get-StateText $p.State), [string]$p.Display, "$($p.Host):$($p.Port)", [string]$p.Proto, $(if ($p.IsDefault) { '예' } else { '' }))
+}
+
+# True when Windows apps use the light theme (default light when the value is unavailable).
+function Test-LightTheme {
+  if ($env:OCSG_TRAY_THEME -eq 'dark') { return $false }
+  if ($env:OCSG_TRAY_THEME -eq 'light') { return $true }
+  try {
+    $v = Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name 'AppsUseLightTheme' -ErrorAction Stop
+    return ([int]$v -ne 0)
+  } catch { return $true }
+}
+
+function Get-ThemePalette([bool]$light) {
+  $c = { param($r, $g, $b) [System.Drawing.Color]::FromArgb($r, $g, $b) }
+  if ($light) {
+    return @{ Light = $true; Back = (& $c 243 243 243); Panel = (& $c 249 249 249); Input = (& $c 255 255 255); Fore = (& $c 28 28 28)
+              Muted = (& $c 96 96 96); Button = (& $c 253 253 253); Border = (& $c 200 200 200)
+              Connected = (& $c 22 128 66); Connecting = (& $c 176 110 0); Disconnected = (& $c 100 116 139); Error = (& $c 200 30 30) }
+  }
+  return @{ Light = $false; Back = (& $c 32 32 32); Panel = (& $c 39 39 39); Input = (& $c 28 28 28); Fore = (& $c 235 235 235)
+            Muted = (& $c 160 160 160); Button = (& $c 55 55 55); Border = (& $c 85 85 85)
+            Connected = (& $c 76 206 130); Connecting = (& $c 245 176 65); Disconnected = (& $c 150 163 184); Error = (& $c 248 113 113) }
+}
+
+function Get-StateColor([string]$state, $pal) {
+  if ($pal.ContainsKey($state)) { return $pal[$state] }
+  return $pal.Disconnected
+}
+
+# Overall icon state: Connected > Connecting > Error (last operation failed) > Disconnected.
+function Get-OverallState($profiles, [bool]$lastFailed) {
+  if (@($profiles | Where-Object { $_.State -eq 'Connected' }).Count -gt 0) { return 'Connected' }
+  if (@($profiles | Where-Object { $_.State -eq 'Connecting' }).Count -gt 0) { return 'Connecting' }
+  if ($lastFailed) { return 'Error' }
+  return 'Disconnected'
+}
+
+function Get-UiScale {
+  if ($env:OCSG_TRAY_SCALE) { try { return [Math]::Max(0.75, [double]$env:OCSG_TRAY_SCALE) } catch { } }
+  $g = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
+  try { return [Math]::Max(1.0, $g.DpiX / 96.0) } finally { $g.Dispose() }
+}
+
+function Set-DoubleBuffered($ctrl) {
+  $prop = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic')
+  if ($prop) { $prop.SetValue($ctrl, $true, $null) }
+}
+
+# ============================================================================
 #  UI
 # ============================================================================
-$font     = New-Object System.Drawing.Font('Malgun Gothic', 9)
-$monoFont = New-Object System.Drawing.Font('Consolas', 9)
+$script:uiScale = Get-UiScale
+function S([double]$n) { return [int][Math]::Round($n * $script:uiScale) }   # design pixels (96 DPI) -> device pixels
+$script:isLight = Test-LightTheme
+$script:pal = Get-ThemePalette $script:isLight
+$script:lastFailed = $false
 
-function New-StateIcon([System.Drawing.Color]$color) {
-  $bmp = New-Object System.Drawing.Bitmap(32, 32)
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.SmoothingMode = 'AntiAlias'
-  $g.FillEllipse((New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(40, 40, 40))), 1, 1, 30, 30)
-  $g.FillEllipse((New-Object System.Drawing.SolidBrush($color)), 5, 5, 22, 22)
-  $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 3)
-  $g.DrawArc($pen, 10, 10, 12, 12, -60, 300)
-  $g.DrawLine($pen, 16, 8, 16, 16)
+# Under the real system DPI the font scales by itself; OCSG_TRAY_SCALE only simulates it in tests.
+$baseFontSize = if ($env:OCSG_TRAY_SCALE) { 9.0 * $script:uiScale } else { 9.0 }
+$font     = New-Object System.Drawing.Font('Malgun Gothic', $baseFontSize)
+$fontBold = New-Object System.Drawing.Font($font, [System.Drawing.FontStyle]::Bold)
+$monoFont = New-Object System.Drawing.Font('Consolas', $baseFontSize)
+
+# ---- Icons: multi-resolution .ico per state (src\icons), GDI+ drawing only as a fallback ----
+$script:iconDir = Join-Path $PSScriptRoot 'icons'
+if (-not (Test-Path $script:iconDir)) { $script:iconDir = Join-Path $binDir 'icons' }
+$script:iconCache = @{}
+
+function New-LegacyStateIcon([string]$state, [int]$px) {
+  $colors = @{ Connected = '46,160,67'; Connecting = '210,153,34'; Disconnected = '130,130,130'; Error = '200,30,30' }
+  $rgb = $colors[$state] -split ','
+  $color = [System.Drawing.Color]::FromArgb([int]$rgb[0], [int]$rgb[1], [int]$rgb[2])
+  $bmp = New-Object System.Drawing.Bitmap($px, $px)
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'
+  $g.FillEllipse((New-Object System.Drawing.SolidBrush($color)), 1, 1, $px - 2, $px - 2)
   $g.Dispose()
-  $h = $bmp.GetHicon()
-  $ico = [System.Drawing.Icon]::FromHandle($h).Clone()
-  [void][OcsgTray.Native]::DestroyIcon($h)
-  $bmp.Dispose()
+  $h = $bmp.GetHicon(); $ico = [System.Drawing.Icon]::FromHandle($h).Clone()
+  [void][OcsgTray.Native]::DestroyIcon($h); $bmp.Dispose()
   return $ico
 }
-$script:icons = @{
-  Connected    = New-StateIcon ([System.Drawing.Color]::FromArgb(46, 160, 67))
-  Connecting   = New-StateIcon ([System.Drawing.Color]::FromArgb(210, 153, 34))
-  Disconnected = New-StateIcon ([System.Drawing.Color]::FromArgb(130, 130, 130))
+
+function Get-StateIcon([string]$state, [int]$px) {
+  $key = "$state|$px"
+  if ($script:iconCache.ContainsKey($key)) { return $script:iconCache[$key] }
+  $file = Join-Path $script:iconDir ("ocsg-{0}.ico" -f $state.ToLower())
+  $ico = $null
+  if (Test-Path $file) {
+    try { $ico = New-Object System.Drawing.Icon($file, (New-Object System.Drawing.Size($px, $px))) } catch { $ico = $null }
+  }
+  if (-not $ico) { $ico = New-LegacyStateIcon $state $px }
+  $script:iconCache[$key] = $ico
+  return $ico
 }
-$stateColors = @{
-  Connected    = [System.Drawing.Color]::FromArgb(30, 130, 50)
-  Connecting   = [System.Drawing.Color]::FromArgb(180, 120, 0)
-  Disconnected = [System.Drawing.Color]::Gray
+
+# Title bar (small) and taskbar / Alt-Tab (big) icons are set separately so neither is a rescaled copy.
+function Set-WindowIcons([string]$state) {
+  $small = Get-StateIcon $state ([System.Windows.Forms.SystemInformation]::SmallIconSize.Width)
+  $big   = Get-StateIcon $state ([System.Windows.Forms.SystemInformation]::IconSize.Width)
+  $form.Icon = $small
+  if ($form.IsHandleCreated) {
+    [void][OcsgTray.Native]::SendMessage($form.Handle, 0x80, [IntPtr]0, $small.Handle)   # WM_SETICON, ICON_SMALL
+    [void][OcsgTray.Native]::SendMessage($form.Handle, 0x80, [IntPtr]1, $big.Handle)     # WM_SETICON, ICON_BIG
+  }
+  $tray.Icon = $small
+}
+
+function New-BadgeImageList {
+  $px = S 14
+  $il = New-Object System.Windows.Forms.ImageList
+  $il.ColorDepth = 'Depth32Bit'; $il.ImageSize = New-Object System.Drawing.Size($px, $px)
+  foreach ($st in 'Connected', 'Connecting', 'Disconnected', 'Error') {
+    $bmp = New-Object System.Drawing.Bitmap($px, $px, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'
+    $m = [Math]::Max(2, [int]($px * 0.2))
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush((Get-StateColor $st $script:pal))), $m, $m, $px - 2 * $m, $px - 2 * $m)
+    $g.Dispose(); $il.Images.Add($st, $bmp)
+  }
+  return $il
 }
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'OpenConnectSg'
 $form.Font = $font
-$form.Icon = $script:icons.Disconnected
 $form.StartPosition = 'CenterScreen'
-$form.Size = New-Object System.Drawing.Size(760, 600)
-$form.MinimumSize = New-Object System.Drawing.Size(560, 460)
-$form.AutoScaleMode = 'Dpi'
+$form.AutoScaleMode = 'None'                  # sizes below are scaled explicitly with S()
+$form.Size = New-Object System.Drawing.Size((S 780), (S 640))
+$form.MinimumSize = New-Object System.Drawing.Size((S 600), (S 500))
+$form.KeyPreview = $true
+Set-DoubleBuffered $form
+
+# Status bar: left = live status, right = auto-start checkbox and DPI information
+$statusStrip = New-Object System.Windows.Forms.StatusStrip
+$statusStrip.SizingGrip = $true
+$lblStatus = New-Object System.Windows.Forms.ToolStripStatusLabel
+$lblStatus.Spring = $true; $lblStatus.TextAlign = 'MiddleLeft'
+$chkAuto = New-Object System.Windows.Forms.CheckBox
+$chkAuto.Text = 'Windows 로그인 시 트레이 자동 실행'; $chkAuto.AutoSize = $true
+$hostAuto = New-Object System.Windows.Forms.ToolStripControlHost($chkAuto)
+$lblDpi = New-Object System.Windows.Forms.ToolStripStatusLabel
+$lblDpi.Text = ("DPI {0} ({1}%)" -f [int](96 * $script:uiScale), [int](100 * $script:uiScale))
+[void]$statusStrip.Items.AddRange(@($lblStatus, $hostAuto, $lblDpi))
 
 $layout = New-Object System.Windows.Forms.TableLayoutPanel
-$layout.Dock = 'Fill'; $layout.Padding = '10,10,10,6'; $layout.ColumnCount = 1; $layout.RowCount = 5
-[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute', 150)))
-[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+$layout.Dock = 'Fill'; $layout.Padding = New-Object System.Windows.Forms.Padding((S 10), (S 10), (S 10), (S 6))
+$layout.ColumnCount = 1; $layout.RowCount = 2
 [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
 [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
-[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+Set-DoubleBuffered $layout
+# Fill control first, edge-docked status bar last (WinForms docks the later-added control first)
 $form.Controls.Add($layout)
+$form.Controls.Add($statusStrip)
 
-# Row 0: profile list
+# Resizable split: profile list + buttons (top) / network report (bottom)
+$split = New-Object System.Windows.Forms.SplitContainer
+$split.Dock = 'Fill'; $split.Orientation = 'Horizontal'; $split.SplitterWidth = (S 6)
+Set-DoubleBuffered $split
+$layout.Controls.Add($split, 0, 0)
+
+$top = New-Object System.Windows.Forms.TableLayoutPanel
+$top.Dock = 'Fill'; $top.ColumnCount = 1; $top.RowCount = 2
+[void]$top.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent', 100)))
+[void]$top.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+Set-DoubleBuffered $top
+$split.Panel1.Controls.Add($top)
+
 $lv = New-Object System.Windows.Forms.ListView
 $lv.Dock = 'Fill'; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.MultiSelect = $false; $lv.HideSelection = $false
-[void]$lv.Columns.Add('상태', 80)
-[void]$lv.Columns.Add('프로필', 200)
-[void]$lv.Columns.Add('서버', 200)
-[void]$lv.Columns.Add('종류', 80)
-[void]$lv.Columns.Add('부팅 시 자동', 100)
-$layout.Controls.Add($lv, 0, 0)
+$lv.SmallImageList = New-BadgeImageList
+[void]$lv.Columns.Add('상태', (S 100))
+[void]$lv.Columns.Add('프로필', (S 210))
+[void]$lv.Columns.Add('서버', (S 210))
+[void]$lv.Columns.Add('종류', (S 80))
+[void]$lv.Columns.Add('부팅 시 자동', (S 100))
+Set-DoubleBuffered $lv
+$top.Controls.Add($lv, 0, 0)
 
-# Row 1: buttons
 $btnBar = New-Object System.Windows.Forms.FlowLayoutPanel
-$btnBar.Dock = 'Fill'; $btnBar.AutoSize = $true; $btnBar.Margin = '0,6,0,6'
+$btnBar.Dock = 'Fill'; $btnBar.AutoSize = $true; $btnBar.Margin = New-Object System.Windows.Forms.Padding(0, (S 6), 0, 0)
 function New-Btn($text) {
   $b = New-Object System.Windows.Forms.Button
-  $b.Text = $text; $b.AutoSize = $true; $b.Padding = '8,2,8,2'
+  $b.Text = $text; $b.AutoSize = $true; $b.Padding = New-Object System.Windows.Forms.Padding((S 8), (S 2), (S 8), (S 2))
   $btnBar.Controls.Add($b); return $b
 }
 $btnConnect    = New-Btn '연결'
@@ -438,44 +575,49 @@ $btnDisconnect = New-Btn '연결 해제'
 $btnAdd        = New-Btn '새 프로필…'
 $btnLog        = New-Btn '이벤트 뷰어'
 $btnRefresh    = New-Btn '새로고침'
-$layout.Controls.Add($btnBar, 0, 1)
+$top.Controls.Add($btnBar, 0, 1)
 
-# Row 2: network report
+$tips = New-Object System.Windows.Forms.ToolTip
+$tips.SetToolTip($btnConnect, '선택한 프로필 연결 (Enter)')
+$tips.SetToolTip($btnDisconnect, '선택한 프로필 연결 해제 (Delete)')
+$tips.SetToolTip($btnAdd, '새 프로필 마법사 (Ctrl+N)')
+$tips.SetToolTip($btnRefresh, '즉시 새로고침 (F5)')
+
+# Network report (RichTextBox so the scroll position can be saved and restored exactly)
 $grp = New-Object System.Windows.Forms.GroupBox
 $grp.Text = '이 연결이 사용하는 네트워크'; $grp.Dock = 'Fill'
-$txt = New-Object System.Windows.Forms.TextBox
-$txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = 'Vertical'; $txt.Dock = 'Fill'
-$txt.Font = $monoFont; $txt.BackColor = [System.Drawing.SystemColors]::Window; $txt.WordWrap = $false
+$grp.Padding = New-Object System.Windows.Forms.Padding((S 6), (S 4), (S 6), (S 6))
+$txt = New-Object System.Windows.Forms.RichTextBox
+$txt.ReadOnly = $true; $txt.Dock = 'Fill'; $txt.Font = $monoFont; $txt.WordWrap = $false
+$txt.ScrollBars = 'Both'; $txt.BorderStyle = 'FixedSingle'; $txt.DetectUrls = $false
 $grp.Controls.Add($txt)
-$layout.Controls.Add($grp, 0, 2)
+$split.Panel2.Controls.Add($grp)
 
-# Row 3: route lookup
+# Route lookup: input row + wrapping read-only result (a long result can no longer push other controls away)
+$lookPanel = New-Object System.Windows.Forms.TableLayoutPanel
+$lookPanel.Dock = 'Fill'; $lookPanel.AutoSize = $true; $lookPanel.ColumnCount = 1; $lookPanel.RowCount = 2
+$lookPanel.Margin = New-Object System.Windows.Forms.Padding(0, (S 6), 0, 0)
+[void]$lookPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
+[void]$lookPanel.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute', ([int]($font.Height * 2.6)))))
 $lookBar = New-Object System.Windows.Forms.FlowLayoutPanel
-$lookBar.Dock = 'Fill'; $lookBar.AutoSize = $true; $lookBar.Margin = '0,6,0,0'; $lookBar.WrapContents = $false
+$lookBar.Dock = 'Fill'; $lookBar.AutoSize = $true; $lookBar.WrapContents = $true; $lookBar.Margin = New-Object System.Windows.Forms.Padding(0)
 $lblLook = New-Object System.Windows.Forms.Label
-$lblLook.Text = '주소 경로 확인:'; $lblLook.AutoSize = $true; $lblLook.Margin = '0,7,4,0'
+$lblLook.Text = '주소 경로 확인:'; $lblLook.AutoSize = $true; $lblLook.Margin = New-Object System.Windows.Forms.Padding(0, (S 7), (S 4), 0)
 $tbLook = New-Object System.Windows.Forms.TextBox
-$tbLook.Width = 200
+$tbLook.Width = (S 220)
 $btnLook = New-Object System.Windows.Forms.Button
 $btnLook.Text = '확인'; $btnLook.AutoSize = $true
-$lblLookRes = New-Object System.Windows.Forms.Label
-$lblLookRes.AutoSize = $true; $lblLookRes.Margin = '6,7,0,0'
-$lookBar.Controls.AddRange(@($lblLook, $tbLook, $btnLook, $lblLookRes))
-$layout.Controls.Add($lookBar, 0, 3)
-
-# Row 4: footer
-$foot = New-Object System.Windows.Forms.FlowLayoutPanel
-$foot.Dock = 'Fill'; $foot.AutoSize = $true; $foot.WrapContents = $false
-$chkAuto = New-Object System.Windows.Forms.CheckBox
-$chkAuto.Text = 'Windows 로그인 시 트레이 자동 실행'; $chkAuto.AutoSize = $true
-$lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.AutoSize = $true; $lblStatus.Margin = '16,4,0,0'; $lblStatus.ForeColor = [System.Drawing.Color]::DimGray
-$foot.Controls.AddRange(@($chkAuto, $lblStatus))
-$layout.Controls.Add($foot, 0, 4)
+$lookBar.Controls.AddRange(@($lblLook, $tbLook, $btnLook))
+$txtLookRes = New-Object System.Windows.Forms.TextBox
+$txtLookRes.Multiline = $true; $txtLookRes.ReadOnly = $true; $txtLookRes.WordWrap = $true; $txtLookRes.ScrollBars = 'None'
+$txtLookRes.BorderStyle = 'None'; $txtLookRes.Dock = 'Fill'; $txtLookRes.TabStop = $false
+$lookPanel.Controls.Add($lookBar, 0, 0)
+$lookPanel.Controls.Add($txtLookRes, 0, 1)
+$layout.Controls.Add($lookPanel, 0, 1)
 
 # Tray icon + menu
 $tray = New-Object System.Windows.Forms.NotifyIcon
-$tray.Icon = $script:icons.Disconnected
+$tray.Icon = Get-StateIcon 'Disconnected' ([System.Windows.Forms.SystemInformation]::SmallIconSize.Width)
 $tray.Text = 'OpenConnectSg'
 $tray.Visible = $true
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
@@ -511,6 +653,98 @@ function Exit-Tray {
 
 function Show-Main {
   $form.Show(); $form.WindowState = 'Normal'; $form.Activate(); $form.BringToFront()
+}
+
+# ---- Theme (light / dark follows the Windows personalisation setting) ----
+function Set-NativeTheme($ctrl, [string]$name) {
+  if (-not $ctrl.IsHandleCreated) { return }
+  [void][OcsgTray.Native]::SetWindowTheme($ctrl.Handle, $name, $null)
+  if ($ctrl -is [System.Windows.Forms.ListView]) {   # the column header is a separate window
+    $hdr = [OcsgTray.Native]::SendMessage($ctrl.Handle, 0x101F, [IntPtr]::Zero, [IntPtr]::Zero)   # LVM_GETHEADER
+    if ($hdr -ne [IntPtr]::Zero) { [void][OcsgTray.Native]::SetWindowTheme($hdr, $(if ($name -eq 'Explorer') { 'Explorer' } else { 'DarkMode_ItemsView' }), $null) }
+  }
+}
+
+function Apply-Theme {
+  $p = $script:pal
+  $form.BackColor = $p.Back; $form.ForeColor = $p.Fore
+  foreach ($c in @($layout, $top, $btnBar, $lookPanel, $lookBar, $split, $split.Panel1, $split.Panel2, $grp)) { $c.BackColor = $p.Back; $c.ForeColor = $p.Fore }
+  foreach ($c in @($lv, $txt, $tbLook)) { $c.BackColor = $p.Input; $c.ForeColor = $p.Fore }
+  $txtLookRes.BackColor = $p.Back; $txtLookRes.ForeColor = $p.Fore
+  foreach ($c in @($lblLook, $chkAuto)) { $c.ForeColor = $p.Fore }
+  foreach ($b in @($btnConnect, $btnDisconnect, $btnAdd, $btnLog, $btnRefresh, $btnLook)) {
+    if ($p.Light) { $b.FlatStyle = 'Standard'; $b.UseVisualStyleBackColor = $true; $b.ForeColor = $p.Fore }
+    else { $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderColor = $p.Border; $b.BackColor = $p.Button; $b.ForeColor = $p.Fore }
+  }
+  $statusStrip.BackColor = $p.Panel; $statusStrip.ForeColor = $p.Fore
+  $chkAuto.BackColor = $p.Panel
+  $lblStatus.ForeColor = $p.Muted; $lblDpi.ForeColor = $p.Muted
+  $menu.BackColor = $p.Panel; $menu.ForeColor = $p.Fore
+  $lv.SmallImageList = New-BadgeImageList
+  $script:stateSig = ''     # force the list to repaint with the new palette on the next refresh
+  if ($form.IsHandleCreated) {
+    $dark = if ($p.Light) { 0 } else { 1 }
+    [void][OcsgTray.Native]::DwmSetWindowAttribute($form.Handle, 20, [ref]$dark, 4)   # DWMWA_USE_IMMERSIVE_DARK_MODE
+    $nt = if ($p.Light) { 'Explorer' } else { 'DarkMode_Explorer' }
+    foreach ($c in @($lv, $txt, $tbLook, $txtLookRes)) { Set-NativeTheme $c $nt }
+  }
+}
+
+# ---- Flicker-free updates ----
+# Update the existing rows in place; never Clear() the list (keeps selection, focus and scroll position).
+function Sync-ProfileList($list) {
+  $lv.BeginUpdate()
+  try {
+    $names = @($list | ForEach-Object { $_.Name })
+    foreach ($it in @($lv.Items | ForEach-Object { $_ })) { if ($names -notcontains [string]$it.Tag) { $lv.Items.Remove($it) } }
+    $map = @{}
+    foreach ($it in $lv.Items) { $map[[string]$it.Tag] = $it }
+    $idx = 0
+    foreach ($p in $list) {
+      $vals = Get-ListRowValues $p
+      $it = $map[$p.Name]
+      if (-not $it) {
+        $it = New-Object System.Windows.Forms.ListViewItem($vals[0])
+        for ($i = 1; $i -lt $vals.Count; $i++) { [void]$it.SubItems.Add($vals[$i]) }
+        $it.Tag = $p.Name
+        [void]$lv.Items.Insert([Math]::Min($idx, $lv.Items.Count), $it)
+      } else {
+        for ($i = 0; $i -lt $vals.Count; $i++) { if ($it.SubItems[$i].Text -ne $vals[$i]) { $it.SubItems[$i].Text = $vals[$i] } }
+      }
+      $col = Get-StateColor $p.State $script:pal
+      if ($it.ForeColor.ToArgb() -ne $col.ToArgb()) { $it.ForeColor = $col }
+      $wantBold = ($p.State -eq 'Connected')
+      if ($it.Font.Bold -ne $wantBold) { $it.Font = if ($wantBold) { $fontBold } else { $font } }
+      if ($it.ImageKey -ne $p.State) { $it.ImageKey = $p.State }
+      $idx++
+    }
+    if ($lv.SelectedItems.Count -eq 0 -and $lv.Items.Count -gt 0) {
+      $first = $list | Where-Object { $_.State -ne 'Disconnected' } | Select-Object -First 1
+      if (-not $first) { $first = $list | Where-Object { $_.IsDefault } | Select-Object -First 1 }
+      $at = if ($first) { [array]::IndexOf(@($list.Name), $first.Name) } else { 0 }
+      $lv.Items[[Math]::Max(0, $at)].Selected = $true
+    }
+  } finally { $lv.EndUpdate() }
+}
+
+# Replace the report text without moving what the user is looking at (EM_GETSCROLLPOS / EM_SETSCROLLPOS).
+function Set-ReportText([string]$new) {
+  $norm = $new -replace "`r`n", "`n"
+  if ($norm -eq $txt.Text) { return }
+  $pt = New-Object OcsgTray.Native+POINT
+  $h = $txt.Handle
+  [void][OcsgTray.Native]::SendMessagePoint($h, 0x4DD, [IntPtr]::Zero, [ref]$pt)     # EM_GETSCROLLPOS
+  $selStart = $txt.SelectionStart; $selLen = $txt.SelectionLength
+  [void][OcsgTray.Native]::SendMessage($h, 0x000B, [IntPtr]0, [IntPtr]::Zero)        # WM_SETREDRAW off
+  try {
+    $txt.Text = $new
+    $txt.SelectionStart = [Math]::Min($selStart, $txt.TextLength)
+    $txt.SelectionLength = [Math]::Min($selLen, $txt.TextLength - $txt.SelectionStart)
+    [void][OcsgTray.Native]::SendMessagePoint($h, 0x4DE, [IntPtr]::Zero, [ref]$pt)  # EM_SETSCROLLPOS
+  } finally {
+    [void][OcsgTray.Native]::SendMessage($h, 0x000B, [IntPtr]1, [IntPtr]::Zero)      # WM_SETREDRAW on
+    $txt.Invalidate()
+  }
 }
 
 function Update-Buttons {
@@ -565,7 +799,7 @@ function Complete-Report {
   $sel = Get-Selected
   $selName = if ($sel) { $sel.Name } else { '' }
   if ($selName -eq $script:reportFor) {
-    if ($new -ne $txt.Text) { $keep = $txt.SelectionStart; $txt.Text = $new; $txt.SelectionStart = [Math]::Min($keep, $new.Length) }
+    Set-ReportText $new
     $script:lastReport = Get-Date
     # Connected but routes not installed yet → look again shortly
     if ($new -match 'Split tunnel, 0개' -or $new -match '터널 어댑터가 아직') { $script:refreshAt += (Get-Date).AddSeconds(5) }
@@ -599,10 +833,11 @@ function Invoke-Cli([string]$label, [string[]]$cliArgs) {
 function Complete-Job {
   $code = $script:job.ExitCode
   $out = ''
-  try { $out = (Get-Content $script:jobOut -Raw -ErrorAction SilentlyContinue) } catch { }
+  $out = Read-SharedText $script:jobOut
   $label = $script:jobLabel
   $script:job = $null
   if ($null -eq $code) { $code = if ($out -match 'Status: (Running|Disconnected)') { 0 } else { 1 } }
+  $script:lastFailed = ($code -ne 0)
   Update-All -Force
   if ($code -eq 0) {
     $lblStatus.Text = "$label 완료 ($(Get-Date -Format 'HH:mm:ss'))"
@@ -640,6 +875,7 @@ function Rebuild-Menu {
     $it.Tag = $p.Name
     $it.Checked = $p.State -eq 'Connected'
     $it.Enabled = $isAdmin -and -not $script:job
+    $it.BackColor = $script:pal.Panel; $it.ForeColor = $script:pal.Fore
     $it.Add_Click({
         $n = $this.Tag
         $pp = $script:profiles | Where-Object { $_.Name -eq $n } | Select-Object -First 1
@@ -669,34 +905,11 @@ function Update-All([switch]$Force) {
   $now = Get-Date
   $script:refreshAt = @($now.AddSeconds(5), $now.AddSeconds(15), $now.AddSeconds(30))
 
-  $sel = Get-Selected
-  $selName = if ($sel) { $sel.Name } else { $null }
-  $script:rebuilding = $true   # suppress SelectedIndexChanged reports while the list is rebuilt
-  $lv.BeginUpdate(); $lv.Items.Clear()
-  foreach ($p in $list) {
-    $it = New-Object System.Windows.Forms.ListViewItem((Get-StateText $p.State))
-    [void]$it.SubItems.Add($p.Display)
-    [void]$it.SubItems.Add("$($p.Host):$($p.Port)")
-    [void]$it.SubItems.Add($p.Proto)
-    [void]$it.SubItems.Add($(if ($p.IsDefault) { '예' } else { '' }))
-    $it.Tag = $p.Name
-    $it.ForeColor = $stateColors[$p.State]
-    if ($p.State -eq 'Connected') { $it.Font = New-Object System.Drawing.Font($font, [System.Drawing.FontStyle]::Bold) }
-    [void]$lv.Items.Add($it)
-    if ($p.Name -eq $selName) { $it.Selected = $true }
-  }
-  if ($lv.SelectedItems.Count -eq 0 -and $lv.Items.Count -gt 0) {
-    $first = $list | Where-Object { $_.State -ne 'Disconnected' } | Select-Object -First 1
-    if (-not $first) { $first = $list | Where-Object { $_.IsDefault } | Select-Object -First 1 }
-    $idx = if ($first) { [array]::IndexOf(@($list.Name), $first.Name) } else { 0 }
-    $lv.Items[[Math]::Max(0, $idx)].Selected = $true
-  }
-  $lv.EndUpdate()
+  $script:rebuilding = $true   # suppress SelectedIndexChanged reports while rows are synchronised
+  Sync-ProfileList $list
   $script:rebuilding = $false
 
-  $overall = if ($list | Where-Object { $_.State -eq 'Connected' }) { 'Connected' }
-             elseif ($list | Where-Object { $_.State -eq 'Connecting' }) { 'Connecting' } else { 'Disconnected' }
-  $tray.Icon = $script:icons[$overall]; $form.Icon = $script:icons[$overall]
+  Set-WindowIcons (Get-OverallState $list $script:lastFailed)
   $act = $list | Where-Object { $_.State -ne 'Disconnected' } | Select-Object -First 1
   $tip = if ($act) { "OpenConnectSg - $(Get-StateText $act.State): $($act.Display)" } else { 'OpenConnectSg - 연결 안 됨' }
   $tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
@@ -739,10 +952,10 @@ $doLookup = {
   $q = $tbLook.Text.Trim()
   if (-not $q) { return }
   $ip = Resolve-IPv4 $q
-  if (-not $ip) { $lblLookRes.Text = '주소를 확인할 수 없음'; $lblLookRes.ForeColor = [System.Drawing.Color]::Firebrick; return }
+  if (-not $ip) { $txtLookRes.Text = '주소를 확인할 수 없음'; $txtLookRes.ForeColor = $script:pal.Error; return }
   $pt = Get-PathTo $ip
-  $lblLookRes.Text = "$ip → $(Format-Path $pt)"
-  $lblLookRes.ForeColor = if ($pt -and $pt.IsVpn) { $stateColors.Connected } else { [System.Drawing.Color]::Black }
+  $txtLookRes.Text = "$ip → $(Format-Path $pt)"
+  $txtLookRes.ForeColor = if ($pt -and $pt.IsVpn) { $script:pal.Connected } else { $script:pal.Fore }
 }
 $btnLook.Add_Click($doLookup)
 $tbLook.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { $_.SuppressKeyPress = $true; & $doLookup } })
@@ -753,6 +966,16 @@ $chkAuto.Add_Click({
       [void][System.Windows.Forms.MessageBox]::Show($form, "자동 실행 설정 실패: $($_.Exception.Message)", 'OpenConnectSg')
     }
     $chkAuto.Checked = Test-AutoStart
+  })
+
+# Keyboard shortcuts: F5 refresh, Enter connect, Delete disconnect, Ctrl+N new profile (Ctrl+B bookmarks arrives with #9)
+$form.Add_KeyDown({
+    param($sender, $e)
+    $inText = $form.ActiveControl -is [System.Windows.Forms.TextBoxBase]
+    if ($e.KeyCode -eq 'F5') { $e.Handled = $true; $e.SuppressKeyPress = $true; Update-All -Force }
+    elseif ($e.Control -and $e.KeyCode -eq 'N') { $e.Handled = $true; $e.SuppressKeyPress = $true; if ($btnAdd.Enabled) { $btnAdd.PerformClick() } }
+    elseif ($e.KeyCode -eq 'Enter' -and -not $inText -and $form.ActiveControl -eq $lv) { $e.Handled = $true; $e.SuppressKeyPress = $true; if ($btnConnect.Enabled) { $btnConnect.PerformClick() } }
+    elseif ($e.KeyCode -eq 'Delete' -and -not $inText -and $form.ActiveControl -eq $lv) { $e.Handled = $true; $e.SuppressKeyPress = $true; if ($btnDisconnect.Enabled) { $btnDisconnect.PerformClick() } }
   })
 
 $tray.Add_MouseClick({ if ($_.Button -eq 'Left') { Show-Main } })
@@ -776,6 +999,10 @@ $timer.Interval = 3000
 $timer.Add_Tick({
     if ($script:showEvt.WaitOne(0)) { Show-Main }
     if ($script:job -and $script:job.HasExited) { Complete-Job; return }
+    try {
+      $light = Test-LightTheme
+      if ($light -ne $script:isLight) { $script:isLight = $light; $script:pal = Get-ThemePalette $light; Apply-Theme }
+    } catch { }
     try { Update-All; Update-ReportIfDue } catch { $lblStatus.Text = "갱신 오류: $($_.Exception.Message)" }
   })
 
@@ -788,8 +1015,40 @@ $showTimer.Add_Tick({
   })
 
 $form.Add_Shown({
+    $split.Panel1MinSize = (S 140); $split.Panel2MinSize = (S 140)
+    try { $split.SplitterDistance = [int]($split.Height * 0.42) } catch { }
+    Apply-Theme
     $timer.Start(); $showTimer.Start()
     try { Update-All -Force } catch { $lblStatus.Text = "갱신 오류: $($_.Exception.Message)" }
+    Set-WindowIcons (Get-OverallState $script:profiles $script:lastFailed)
+    # Test hook: OCSG_TRAY_SNAPSHOT=<dir> saves a screenshot of the window and exits (used by tests/tools only)
+    if ($env:OCSG_TRAY_SNAPSHOT) {
+      $snap = New-Object System.Windows.Forms.Timer
+      $snap.Interval = 3000
+      $snap.Add_Tick({
+          param($sender, $ea)
+          $sender.Stop()
+          try {
+            $form.TopMost = $true; $form.Activate(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400
+            $theme = if ($script:isLight) { 'light' } else { 'dark' }
+            $shot = {
+              param($tag)
+              $r = $form.Bounds
+              $bmp = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
+              $gr = [System.Drawing.Graphics]::FromImage($bmp)
+              $gr.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $gr.Dispose()
+              $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('tray-{0}-{1}x-{2}.png' -f $theme, $script:uiScale, $tag)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+            }
+            & $shot 'normal'
+            # Smallest allowed window with a very long lookup result: nothing may overlap
+            $txtLookRes.Text = '203.0.113.45 → 일반 네트워크 · 이더넷 [회사 내부망 Corporate-Network-Segment-A] · 출발 IP 192.168.100.123 → 게이트웨이 192.168.100.1 (매우 긴 결과 텍스트 줄바꿈 확인용)'
+            $form.Size = $form.MinimumSize; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 500
+            & $shot 'min'
+          } catch { [System.IO.File]::AppendAllText($script:errLog, "snapshot: $($_ | Out-String)`r`n") }
+          Exit-Tray
+        })
+      $snap.Start()
+    }
   })
 $chkAuto.Checked = Test-AutoStart
 

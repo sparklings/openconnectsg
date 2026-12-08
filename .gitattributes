@@ -2,3 +2,8 @@
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.md  text eol=crlf
+# Binary assets must never be normalised
+*.ico binary
+*.png binary
+# Git hooks run under the bundled sh: keep LF
+.githooks/* text eol=lf

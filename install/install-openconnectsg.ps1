@@ -130,6 +130,9 @@ if ($installerSrc) {
 $traySrc = Join-Path $srcBin 'openconnectsg-tray.ps1'
 if (Test-Path $traySrc) {
   Copy-Item $traySrc $BinDir -Force
+  # Multi-resolution state icons used by the tray window / notification area
+  $iconsSrc = Join-Path $srcBin 'icons'
+  if (Test-Path $iconsSrc) { Copy-Item $iconsSrc $BinDir -Recurse -Force }
   # Start Menu shortcut for the tray GUI (all users)
   try {
     $lnkPath = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\OpenConnectSg.lnk'
@@ -138,8 +141,9 @@ if (Test-Path $traySrc) {
     $lnk.TargetPath = (Get-Command powershell.exe).Source
     $lnk.Arguments  = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $BinDir 'openconnectsg-tray.ps1')`""
     $lnk.WorkingDirectory = $BinDir
+    $lnkIcon = Join-Path $BinDir 'icons\ocsg-disconnected.ico'
     $lnk.Description = 'OpenConnectSg VPN tray'
-    $lnk.IconLocation = "$env:SystemRoot\System32\shell32.dll,18"
+    $lnk.IconLocation = if (Test-Path $lnkIcon) { $lnkIcon } else { "$env:SystemRoot\System32\shell32.dll,18" }
     $lnk.Save()
     Write-Host "Start Menu shortcut created: $lnkPath"
   } catch { Write-Warning "Could not create Start Menu shortcut: $($_.Exception.Message)" }
@@ -165,7 +169,7 @@ if (-not (($mp -split ';') -contains $BinDir)) {
 $cmd = Join-Path $BinDir 'openconnectsg.cmd'
 if (Test-Path $cmd) {
   $deployedPs1 = Join-Path $BinDir 'openconnectsg.ps1'
-  $ver = '1.0.5'
+  $ver = '1.0.6'
   if (Test-Path $deployedPs1) {
     $vLine = Get-Content $deployedPs1 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\$script:Version\s*=\s*[''"]([^''"]+)[''"]' } | Select-Object -First 1
     if ($vLine -and $vLine -match '^\$script:Version\s*=\s*[''"]([^''"]+)[''"]') {
