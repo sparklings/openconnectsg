@@ -27,6 +27,16 @@ Describe 'Distribution file lists' {
   }
 }
 
+Describe 'Distribution of asset folders' {
+  $root = Get-OcsRepoRoot
+  $installer = Get-Content -Raw (Join-Path $root 'install\install-openconnectsg.ps1')
+  $upgrade = Get-OcsFunctionText -Path (Join-Path $root 'src\openconnectsg.ps1') -Name 'Do-Upgrade'
+  foreach ($d in @(Get-ChildItem -Path (Join-Path $root 'src') -Directory)) {
+    It "folder $($d.Name)\ is copied by the installer" { $installer | Should Match ([regex]::Escape($d.Name)) }
+    It "folder $($d.Name)\ is copied by upgrade" { $upgrade | Should Match ([regex]::Escape($d.Name)) }
+  }
+}
+
 Describe 'Git attributes for binary assets' {
   $root = Get-OcsRepoRoot
   $attr = Get-Content -Raw (Join-Path $root '.gitattributes')

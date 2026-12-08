@@ -28,6 +28,21 @@ Describe 'Version consistency' {
     $readme | Should Match ([regex]::Escape("Version-v$srcVersion-"))
   }
 
+  It 'install-openconnectsg.ps1 stamps the same version' {
+    $inst = Get-Content -Raw (Join-Path $root 'install\install-openconnectsg.ps1')
+    $inst | Should Match ([regex]::Escape("`$ver = '$srcVersion'"))
+  }
+
+  It 'init-openconnectsg.ps1 reports the same version' {
+    $init = Get-Content -Raw (Join-Path $root 'src\init-openconnectsg.ps1')
+    $init | Should Match ([regex]::Escape("`$version = '$srcVersion'"))
+  }
+
+  It 'CITATION.cff and SECURITY.md name the same version' {
+    (Get-Content -Raw (Join-Path $root 'CITATION.cff')) | Should Match ([regex]::Escape("version: $srcVersion"))
+    (Get-Content -Raw (Join-Path $root 'SECURITY.md')) | Should Match ([regex]::Escape("latest: $srcVersion"))
+  }
+
   It 'init-openconnectsg.ps1 does not hardcode a different version' {
     $init = Get-Content -Raw (Join-Path $root 'src\init-openconnectsg.ps1')
     $m = [regex]::Matches($init, '\$script:Version\s*=\s*[''"]([^''"]+)[''"]')

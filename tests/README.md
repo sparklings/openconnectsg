@@ -38,6 +38,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Install-GitHooks.ps1
 | `Distribution.Tests.ps1` | `src\` 파일이 설치·업그레이드 복사 목록에 모두 포함되는지, `.gitattributes` 바이너리/CRLF 규칙, PS 5.1 실행 |
 | `Invoke-AllTests.ps1` | 전체 실행기 (실패 시 종료 코드 1) |
 | `Install-GitHooks.ps1` | `core.hooksPath`를 `.githooks`로 설정 (push 전 자동 테스트) |
+| `Tray.Tests.ps1` | 트레이: 순수 함수, 설계 규칙, 아이콘(.ico) 구조, 실제 창 스모크 테스트(라이트/다크/2배 DPI 시뮬레이션) |
 | `helpers/OcsTestHelper.ps1` | 공용 헬퍼 (AST로 함수 정의만 추출) |
 
 ## 작성 규칙
