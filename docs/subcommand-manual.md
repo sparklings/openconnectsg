@@ -552,3 +552,55 @@ openconnectsg logs [<profile>] [--tail <n>] [--level error|warn] [--raw] [--gui]
 ```
 
 심각도별 색상: `ERROR`=Red, `WARN`=Yellow, `INFO`=Green. EventID 체계는 [EVTX 기술 가이드](evtx-technical-guide.md)를 참조하십시오.
+
+
+---
+
+### 3.15. `bookmark` / `bm` / `open` (Host Bookmarks)
+
+접속 대상 호스트(SSH/HTTP(S)/RDP)를 VPN 프로필에 매핑해 두고 한 번에 실행합니다. 북마크에는 **비밀번호·토큰을 저장하지 않으며** (`password`/`token` 계열 키는 거부), SSH 키·브라우저·Windows 자격 증명 관리자에 인증을 위임합니다.
+
+```powershell
+openconnectsg bookmark list [--tag <tag>]            # 별칭: ls (인자 없이 bm 만 입력해도 목록)
+openconnectsg bookmark add  [옵션]                   # -Name 이 없으면 대화형 마법사
+openconnectsg bookmark edit <name|id> [옵션]         # 옵션이 없으면 현재값을 기본값으로 하는 대화형 편집
+openconnectsg bookmark remove <name|id> [-Force]     # 별칭: rm, delete. 기본은 [y/N] 확인
+openconnectsg bookmark show <name|id>                # 상세 + 매핑된 VPN 상태 + 실행 명령
+openconnectsg open <name|id> [--no-connect] [--dry-run] [--no-check] [--yes]
+```
+
+`bm` 은 `bookmark` 의 별칭이고, `bookmark open` 은 `open` 과 같습니다. `--file <path>` 로 저장 파일을 지정할 수 있습니다.
+
+| 추가/수정 옵션 | 설명 |
+|---|---|
+| `-Name` / `-Host` | 이름(1~64자), 호스트명 또는 IP |
+| `-Proto` | `ssh` \| `http` \| `https` \| `rdp` |
+| `-Port` | 1~65535 (생략 시 22/80/443/3389) |
+| `-Vpn` | 매핑할 VPN 프로필(이름 또는 별칭, 등록된 프로필만 허용) |
+| `-User` | SSH 계정 (`user@host`) |
+| `-Path` | http/https URL 경로 (`/`로 시작) |
+| `-Key` | SSH 개인키 파일 경로 (`ssh -i`) |
+| `-Desc` / `-Tags a,b` | 설명, 태그 |
+| `-Timeout` | VPN 연결 대기 시간(초, 기본 30) |
+| `-AutoConnect` / `-NoAutoConnect` | 미연결 시 VPN 자동 연결 여부 (기본 true) |
+
+**저장 위치(우선순위)**: `--file` > `OCSG_BOOKMARKS_FILE` > `%LOCALAPPDATA%\OpenConnectSg\bookmarks.json` > `%ProgramData%\OpenConnectSg\bookmarks.json` > `%ProgramFiles%\OpenConnectSg\bookmarks.json`. 읽기는 처음 존재하는 파일을 사용하고, 쓰기는 항상 사용자 저장소(`%LOCALAPPDATA%`)에 합니다(copy-on-write). 파일은 UTF-8(BOM 없음) 평문 JSON입니다.
+
+**종료 코드**: `0` 성공, `1` 실행 오류(검증 실패, 대상 없음 등), `2` 사용법 오류(알 수 없는 하위 명령/옵션, 인자 누락).
+
+**출력 예시 (`bm list`)**
+
+```text
+ ==============================================================================
+  OpenConnectSg :: Bookmarks (2)
+ ==============================================================================
+  ID           NAME           TARGET               PROTO VPN            AUTO
+ ------------------------------------------------------------------------------
+  bm-prod-web  Prod Web 01    10.20.1.15:22        ssh   seoul          yes
+  bm-wiki      Wiki           wiki.corp:443        https corp           no
+ ------------------------------------------------------------------------------
+  Store: C:\Users\me\AppData\Local\OpenConnectSg\bookmarks.json
+ ==============================================================================
+```
+
+`--dry-run` 은 VPN 연결이나 클라이언트 실행 없이 터널 상태와 실행될 명령(`wt.exe new-tab ... ssh -p 22 user@host`, `mstsc.exe /v:host:port`, `open https://host/path`)만 출력합니다.

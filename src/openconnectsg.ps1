@@ -1520,6 +1520,8 @@ Usage:
   openconnectsg setup                     Add new profile via interactive wizard
   openconnectsg logs [<profile>] [--tail n] [--level error|warn] [--gui] [--raw]  Show Windows Event Log entries
   openconnectsg tray                      Open the tray GUI (connect/disconnect, network view)
+  openconnectsg bookmark <list|add|edit|remove|show> Manage host bookmarks (alias: bm; see 'bookmark help')
+  openconnectsg open <bookmark> [--no-connect] [--dry-run]  Connect the mapped VPN and start SSH/Web/RDP client
   openconnectsg alias <profile> <alias>   Assign friendly alias to profile
   openconnectsg default <profile>         Set default profile
   openconnectsg remove <profile>          Remove profile and unregister Windows service
@@ -1530,7 +1532,7 @@ Usage:
   openconnectsg help                      Display this help screen
 
 Aliases:
-  ls -> list, up/start -> connect, down/stop -> disconnect, gui -> tray, log -> logs, add -> setup, rm -> remove, un/purge -> uninstall, update -> upgrade
+  ls -> list, up/start -> connect, down/stop -> disconnect, gui -> tray, log -> logs, add -> setup, rm -> remove, un/purge -> uninstall, update -> upgrade, bm -> bookmark
 
 Identifier:
   <profile> = Index (#) | Alias | Account name | Service name substring
@@ -1579,6 +1581,10 @@ try {
     'un'           { $exitCode = Do-Uninstall  $a1 }
     'purge'        { $exitCode = Do-Uninstall  $a1 }
     'service-run'  { Do-ServiceRun $a1 } # Daemon runner invoked by Windows Service
+    'bookmark'     { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
+    'bookmarks'    { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
+    'bm'           { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
+    'open'         { $exitCode = Do-Bookmark (@('open') + @($args | Select-Object -Skip 1)) }
     'tray'         { $exitCode = Do-Tray }
     'gui'          { $exitCode = Do-Tray }
     'version'      { Show-Version }

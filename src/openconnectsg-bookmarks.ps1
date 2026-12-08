@@ -249,3 +249,444 @@ function Get-ProfileReferenceNames {
   param($Profiles)
   return @(@($Profiles) | ForEach-Object { $_.Name; if ($_.Alias) { $_.Alias } })
 }
+
+# ============================================================================
+#  Display helpers (80-column TUI, East Asian wide characters count as 2 columns)
+# ============================================================================
+function Get-DisplayWidth([string]$Text) {
+  $w = 0
+  foreach ($ch in $Text.ToCharArray()) {
+    $c = [int]$ch
+    if (($c -ge 0x1100 -and $c -le 0x115F) -or ($c -ge 0x2E80 -and $c -le 0xA4CF) -or ($c -ge 0xAC00 -and $c -le 0xD7A3) -or
+        ($c -ge 0xF900 -and $c -le 0xFAFF) -or ($c -ge 0xFE30 -and $c -le 0xFE6F) -or ($c -ge 0xFF00 -and $c -le 0xFF60) -or
+        ($c -ge 0xFFE0 -and $c -le 0xFFE6)) { $w += 2 } else { $w += 1 }
+  }
+  return $w
+}
+
+function Format-DisplayCell {
+  # Truncate (marker '~') or pad $Text to exactly $Width display columns.
+  param([string]$Text, [int]$Width)
+  if ($null -eq $Text) { $Text = '' }
+  if ((Get-DisplayWidth $Text) -le $Width) { return $Text + (' ' * ($Width - (Get-DisplayWidth $Text))) }
+  $sb = New-Object System.Text.StringBuilder
+  $used = 0
+  foreach ($ch in $Text.ToCharArray()) {
+    $cw = Get-DisplayWidth ([string]$ch)
+    if ($used + $cw -gt ($Width - 1)) { break }
+    [void]$sb.Append($ch); $used += $cw
+  }
+  [void]$sb.Append('~'); $used += 1
+  return $sb.ToString() + (' ' * [Math]::Max(0, $Width - $used))
+}
+
+function Write-BmRule([string]$Char = '-') { Write-Host (' ' + ($Char * 78)) -ForegroundColor DarkGray }
+function Write-BmHeader([string]$Title) {
+  Write-Host ''
+  Write-BmRule '='
+  Write-Host "  OpenConnectSg :: $Title" -ForegroundColor White
+  Write-BmRule '='
+}
+
+# ============================================================================
+#  Argument parsing
+# ============================================================================
+$script:BmValueOptions  = @{
+  name = 'name'; host = 'host'; proto = 'protocol'; protocol = 'protocol'; vpn = 'vpn'; vpnprofile = 'vpn'; user = 'user'; port = 'port'
+  desc = 'description'; description = 'description'; path = 'path'; tags = 'tags'; tag = 'tags'; key = 'sshKey'; sshkey = 'sshKey'
+  timeout = 'connectTimeout'; connecttimeout = 'connectTimeout'; file = 'file'
+}
+$script:BmSwitchOptions = @{
+  noautoconnect = 'noAutoConnect'; autoconnect = 'autoConnect'; force = 'force'; f = 'force'; yes = 'yes'; y = 'yes'
+  noconnect = 'noConnect'; dryrun = 'dryRun'; nocheck = 'noCheck'
+}
+
+function ConvertFrom-BookmarkArgs {
+  # Tokens: -Name x / --name x (value options), -Force / --dry-run (switches), everything else is positional.
+  param([string[]]$Argv)
+  $pos = New-Object System.Collections.ArrayList
+  $opt = @{}; $sw = @{}
+  $list = @($Argv | Where-Object { $null -ne $_ })
+  for ($i = 0; $i -lt $list.Count; $i++) {
+    $tok = [string]$list[$i]
+    if ($tok -match '^--?[A-Za-z][A-Za-z-]*$') {
+      $key = (($tok -replace '^-+', '').ToLower()) -replace '-', ''
+      if ($script:BmSwitchOptions.ContainsKey($key)) { $sw[$script:BmSwitchOptions[$key]] = $true; continue }
+      if ($script:BmValueOptions.ContainsKey($key)) {
+        if ($i + 1 -ge $list.Count) { throw (New-Object System.ArgumentException("Option '$tok' needs a value")) }
+        $i++
+        $opt[$script:BmValueOptions[$key]] = [string]$list[$i]
+        continue
+      }
+      throw (New-Object System.ArgumentException("Unknown option: $tok"))
+    }
+    [void]$pos.Add($tok)
+  }
+  return [pscustomobject]@{ Positional = @($pos); Options = $opt; Switches = $sw }
+}
+
+function Merge-BookmarkOptions {
+  # Build a normalised record from an optional base record plus command-line overrides.
+  param($Base, [hashtable]$Options, [hashtable]$Switches, $Profiles = @())
+  $h = @{}
+  if ($Base) { foreach ($f in $script:BmFields) { $h[$f] = $Base.$f } }
+  foreach ($k in @('name', 'host', 'protocol', 'path', 'user', 'sshKey', 'description', 'port', 'connectTimeout')) {
+    if ($Options.ContainsKey($k)) { $h[$k] = $Options[$k] }
+  }
+  if ($Options.ContainsKey('vpn')) { $h['vpnProfile'] = $Options['vpn'] }
+  if ($Options.ContainsKey('tags')) { $h['tags'] = @($Options['tags'] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+  if ($Switches.ContainsKey('autoConnect')) { $h['autoConnect'] = $true }
+  if ($Switches.ContainsKey('noAutoConnect')) { $h['autoConnect'] = $false }
+  # Changing the protocol without an explicit port moves the port to the new protocol's default.
+  if ($Base -and $Options.ContainsKey('protocol') -and -not $Options.ContainsKey('port')) {
+    $oldDefault = Get-BookmarkDefaultPort $Base.protocol
+    if ($null -ne $oldDefault -and "$($Base.port)" -eq "$oldDefault") { $h['port'] = $null }
+  }
+  $rec = ConvertTo-BookmarkRecord $h
+  $p = Resolve-BookmarkProfile $Profiles $rec.vpnProfile
+  if ($p) { $rec.vpnProfile = $p.Name }
+  return $rec
+}
+
+# ============================================================================
+#  Interactive input (separate functions so tests can mock them)
+# ============================================================================
+function Read-BookmarkInput {
+  param([string]$Prompt, [string]$Default = '')
+  $label = if ($Default) { "$Prompt [$Default]" } else { $Prompt }
+  $v = Read-Host "  $label"
+  if ($null -eq $v) { throw 'Input was aborted.' }
+  $v = $v.Trim()
+  if ($v -eq '') { return $Default }
+  return $v
+}
+
+function Read-BookmarkField {
+  param([string]$Prompt, [string]$Default = '', [scriptblock]$Validate = $null)
+  for ($n = 0; $n -lt 3; $n++) {
+    $v = Read-BookmarkInput $Prompt $Default
+    if (-not $Validate) { return $v }
+    $msg = & $Validate $v
+    if (-not $msg) { return $v }
+    Write-Host "  ! $msg" -ForegroundColor Yellow
+  }
+  throw 'Too many invalid inputs; aborted.'
+}
+
+function Read-BookmarkWizard {
+  # Prompts for every field (Enter keeps the default / current value). Returns @{Options; Switches}.
+  param($Base = $null, $Profiles = @())
+  $d = $Base
+  $opt = @{}; $sw = @{}
+  $profs = @($Profiles)
+  $defVpn = ''
+  if ($d -and $d.vpnProfile) { $defVpn = $d.vpnProfile }
+  else {
+    $dp = @($profs | Where-Object { $_.IsDefault })
+    if ($dp.Count -eq 1) { $defVpn = $dp[0].Name } elseif ($profs.Count -eq 1) { $defVpn = $profs[0].Name }
+  }
+  $dName = if ($d) { $d.name } else { '' }
+  $opt.name = Read-BookmarkField 'Name' $dName {
+    param($v)
+    if (-not $v) { 'name is required' }
+    elseif ($v.Length -gt 64 -or $v -match '[\x00-\x1f"''`;$<>|&^%]') { 'name: 1-64 characters, no quotes or shell characters' }
+  }
+  $dHost = if ($d) { $d.host } else { '' }
+  $opt.host = Read-BookmarkField 'Host (name or IP)' $dHost {
+    param($v)
+    if (-not $v -or $v.Length -gt 253 -or -not (Test-BookmarkHost $v)) { 'host must be a host name or IP address' }
+  }
+  $dProto = if ($d -and $d.protocol) { $d.protocol } else { 'ssh' }
+  $opt.protocol = (Read-BookmarkField 'Protocol (ssh/http/https/rdp)' $dProto {
+    param($v)
+    if ($script:BmProtocols -notcontains $v.ToLower()) { 'protocol must be ssh, http, https or rdp' }
+  }).ToLower()
+  $defPort = ''
+  if ($d -and $d.protocol -eq $opt.protocol -and $null -ne $d.port) { $defPort = "$($d.port)" } else { $defPort = "$(Get-BookmarkDefaultPort $opt.protocol)" }
+  $opt.port = Read-BookmarkField 'Port' $defPort {
+    param($v)
+    $n = 0
+    if (-not [int]::TryParse($v, [ref]$n) -or $n -lt 1 -or $n -gt 65535) { 'port must be 1-65535' }
+  }
+  if ($profs.Count -gt 0) { Write-Host ('  Registered VPN profiles: ' + ((Get-ProfileReferenceNames $profs) -join ', ')) -ForegroundColor DarkGray }
+  $opt.vpn = Read-BookmarkField 'VPN profile' $defVpn {
+    param($v)
+    if (-not (Resolve-BookmarkProfile $profs $v)) { "'$v' is not a registered profile (see: openconnectsg list)" }
+  }
+  $dUser = if ($d) { $d.user } else { '' }
+  $opt.user = Read-BookmarkField 'User (optional)' $dUser {
+    param($v)
+    if ($v -and $v -notmatch '^[A-Za-z0-9_@][A-Za-z0-9._@\\-]{0,63}$') { 'user: letters, digits and . _ @ \ - only' }
+  }
+  if ($opt.protocol -in @('http', 'https')) {
+    $dPath = if ($d) { $d.path } else { '' }
+    $opt.path = Read-BookmarkField 'URL path (optional, e.g. /login)' $dPath {
+      param($v)
+      if ($v -and ($v -notmatch '^/' -or $v -match '[\s\x00-\x1f"''`<>^|]')) { "path must start with '/' and contain no spaces or quotes" }
+    }
+  }
+  if ($opt.protocol -eq 'ssh') {
+    $dKey = if ($d) { $d.sshKey } else { '' }
+    $opt.sshKey = Read-BookmarkField 'SSH key file (optional)' $dKey {
+      param($v)
+      if ($v -and ($v -match '[\x00-\x1f"''`<>|&;$%^*?]' -or $v.StartsWith('-'))) { 'sshKey must be a plain file path' }
+    }
+  }
+  $dDesc = if ($d) { $d.description } else { '' }
+  $opt.description = Read-BookmarkField 'Description (optional)' $dDesc
+  $dTags = if ($d) { (@($d.tags) -join ',') } else { '' }
+  $opt.tags = Read-BookmarkField 'Tags (comma separated, optional)' $dTags
+  $dTimeout = if ($d) { "$($d.connectTimeout)" } else { '30' }
+  $opt.connectTimeout = Read-BookmarkField 'VPN connect timeout (seconds)' $dTimeout {
+    param($v)
+    $n = 0
+    if (-not [int]::TryParse($v, [ref]$n) -or $n -lt 1 -or $n -gt 600) { 'timeout must be 1-600' }
+  }
+  $dAuto = if ($d -and -not $d.autoConnect) { 'n' } else { 'y' }
+  $ac = Read-BookmarkField 'Connect the VPN automatically when needed? (y/n)' $dAuto {
+    param($v)
+    if ($v -notmatch '^(y|yes|n|no)$') { 'answer y or n' }
+  }
+  if ($ac -match '^(n|no)$') { $sw.noAutoConnect = $true } else { $sw.autoConnect = $true }
+  return [pscustomobject]@{ Options = $opt; Switches = $sw }
+}
+
+# ============================================================================
+#  Launch plan (what `open` would start)
+# ============================================================================
+function ConvertTo-ProcessArgString {
+  # Join arguments into a Windows command line; arguments with white space are double-quoted
+  # (validated records contain no quotes, so no escaping is needed).
+  param([string[]]$Arguments)
+  return (@($Arguments | ForEach-Object { if ($_ -eq '' -or $_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
+}
+
+function Get-BookmarkUrlHost([string]$HostName) {
+  if ($HostName -match ':' -and $HostName -notmatch '^\[') { return "[$HostName]" }
+  return $HostName
+}
+
+function Get-BookmarkLaunchPlan {
+  # $UseWindowsTerminal: $true/$false to force, $null to detect wt.exe.
+  param($Record, $UseWindowsTerminal = $null)
+  $r = $Record
+  $port = if ($null -ne $r.port) { [int]$r.port } else { [int](Get-BookmarkDefaultPort $r.protocol) }
+  $plan = [ordered]@{ Protocol = $r.protocol; TargetHost = $r.host; Port = $port; Kind = 'process'; FilePath = ''; Arguments = @(); ArgumentString = ''; Url = ''; Display = '' }
+  switch ($r.protocol) {
+    'ssh' {
+      $target = if ($r.user) { "$($r.user)@$($r.host)" } else { $r.host }
+      $sshArgs = @('-p', "$port")
+      if ($r.sshKey) { $sshArgs += @('-i', $r.sshKey) }
+      $sshArgs += $target
+      if ($null -eq $UseWindowsTerminal) { $UseWindowsTerminal = [bool](Get-Command 'wt.exe' -ErrorAction SilentlyContinue) }
+      if ($UseWindowsTerminal) { $plan.FilePath = 'wt.exe'; $plan.Arguments = @('new-tab', '--title', $r.name, 'ssh') + $sshArgs }
+      else { $plan.FilePath = 'ssh.exe'; $plan.Arguments = $sshArgs }
+    }
+    { $_ -eq 'http' -or $_ -eq 'https' } {
+      $defaultPort = Get-BookmarkDefaultPort $r.protocol
+      $portPart = if ($port -ne $defaultPort) { ":$port" } else { '' }
+      $plan.Kind = 'url'
+      $plan.Url = "$($r.protocol)://$(Get-BookmarkUrlHost $r.host)$portPart$($r.path)"
+    }
+    'rdp' {
+      $plan.FilePath = 'mstsc.exe'
+      $plan.Arguments = @("/v:$(Get-BookmarkUrlHost $r.host):$port")
+    }
+    default { throw "Unsupported protocol: $($r.protocol)" }
+  }
+  $plan.Arguments = @($plan.Arguments)
+  if ($plan.Kind -eq 'url') { $plan.Display = "open $($plan.Url)" }
+  else {
+    $plan.ArgumentString = ConvertTo-ProcessArgString $plan.Arguments
+    $plan.Display = "$($plan.FilePath) $($plan.ArgumentString)"
+  }
+  return [pscustomobject]$plan
+}
+
+# ============================================================================
+#  CLI: openconnectsg bookmark | bm | open
+# ============================================================================
+function Show-BookmarkUsage {
+  $usage = @'
+
+Usage:
+  openconnectsg bookmark list [--tag <tag>]        List bookmarks (alias: ls)
+  openconnectsg bookmark add [options]             Add a bookmark (interactive wizard without -Name)
+  openconnectsg bookmark edit <name|id> [options]  Change fields (interactive when no option is given)
+  openconnectsg bookmark remove <name|id> [-Force] Remove a bookmark (alias: rm)
+  openconnectsg bookmark show <name|id>            Show details and the mapped VPN status
+  openconnectsg open <name|id> [--no-connect] [--dry-run] [--no-check] [--yes]
+                                                   Connect the mapped VPN if needed, then start the client
+  Alias: bm = bookmark, bookmark open = open
+
+Options (add / edit):
+  -Name <n>  -Host <h>  -Proto ssh|http|https|rdp  -Vpn <profile>  -Port <p>  -User <u>
+  -Desc <text>  -Path </p> (http/https)  -Key <ssh key file>  -Tags a,b  -Timeout <sec>
+  -AutoConnect | -NoAutoConnect   -File <bookmarks.json>
+
+Store: --file > OCSG_BOOKMARKS_FILE > %LOCALAPPDATA% > %ProgramData% > %ProgramFiles%
+'@
+  Write-Host $usage
+}
+
+function Show-BookmarkList {
+  param($Bookmarks, [string]$StorePath, $Profiles = @())
+  $list = @($Bookmarks)
+  Write-BmHeader "Bookmarks ($($list.Count))"
+  if ($list.Count -eq 0) {
+    Write-Host '  No bookmarks. Add one: openconnectsg bookmark add' -ForegroundColor Yellow
+    Write-Host "  Store: $StorePath" -ForegroundColor DarkGray
+    Write-BmRule '='
+    Write-Host ''
+    return
+  }
+  Write-Host ('  ' + (Format-DisplayCell 'ID' 12) + ' ' + (Format-DisplayCell 'NAME' 14) + ' ' + (Format-DisplayCell 'TARGET' 20) + ' ' + (Format-DisplayCell 'PROTO' 5) + ' ' + (Format-DisplayCell 'VPN' 14) + ' AUTO') -ForegroundColor Cyan
+  Write-BmRule '-'
+  foreach ($b in $list) {
+    $target = "$($b.host):$($b.port)"
+    $auto = if ($b.autoConnect) { 'yes' } else { 'no' }
+    $vp = Resolve-BookmarkProfile $Profiles $b.vpnProfile
+    $vpn = if ($vp -and $vp.Alias) { $vp.Alias } else { $b.vpnProfile }
+    Write-Host ('  ' + (Format-DisplayCell $b.id 12) + ' ' + (Format-DisplayCell $b.name 14) + ' ' + (Format-DisplayCell $target 20) + ' ' + (Format-DisplayCell $b.protocol 5) + ' ' + (Format-DisplayCell $vpn 14) + ' ' + $auto)
+  }
+  Write-BmRule '-'
+  Write-Host "  Store: $StorePath" -ForegroundColor DarkGray
+  Write-BmRule '='
+  Write-Host ''
+}
+
+function Show-BookmarkDetail {
+  param($Bookmark, $Profiles = @())
+  $b = $Bookmark
+  $p = Resolve-BookmarkProfile $Profiles $b.vpnProfile
+  $state = if (-not $p) { 'NOT REGISTERED' } elseif ($p.Status -eq 'Running') { 'Running (connected)' } else { "$($p.Status)" }
+  $stColor = if (-not $p) { 'Red' } elseif ($p.Status -eq 'Running') { 'Green' } else { 'Yellow' }
+  Write-BmHeader "Bookmark: $($b.name)"
+  Write-Host ("  {0,-13}: {1}" -f 'ID', $b.id)
+  Write-Host ("  {0,-13}: {1}" -f 'Name', $b.name)
+  Write-Host ("  {0,-13}: {1}:{2}  ({3})" -f 'Target', $b.host, $b.port, $b.protocol)
+  if ($b.user) { Write-Host ("  {0,-13}: {1}" -f 'User', $b.user) }
+  if ($b.path) { Write-Host ("  {0,-13}: {1}" -f 'Path', $b.path) }
+  if ($b.sshKey) { Write-Host ("  {0,-13}: {1}" -f 'SSH key', $b.sshKey) }
+  Write-Host ("  {0,-13}: {1}" -f 'VPN profile', $b.vpnProfile) -NoNewline
+  Write-Host "   [$state]" -ForegroundColor $stColor
+  Write-Host ("  {0,-13}: {1} (timeout {2}s)" -f 'Auto connect', $(if ($b.autoConnect) { 'yes' } else { 'no' }), $b.connectTimeout)
+  if ($b.description) { Write-Host ("  {0,-13}: {1}" -f 'Description', $b.description) }
+  if (@($b.tags).Count -gt 0) { Write-Host ("  {0,-13}: {1}" -f 'Tags', (@($b.tags) -join ', ')) }
+  Write-Host ("  {0,-13}: {1}" -f 'Created', $b.createdAt)
+  $plan = Get-BookmarkLaunchPlan $b
+  Write-Host ("  {0,-13}: {1}" -f 'Launch', $plan.Display) -ForegroundColor DarkCyan
+  Write-BmRule '='
+  Write-Host ''
+}
+
+function Do-Bookmark {
+  # $Argv = arguments after the sub-command word (bookmark|bm|open). Returns an exit code: 0 ok, 1 error, 2 usage.
+  param([string[]]$Argv = @(), $Profiles = $null)
+  try {
+    $argv = @($Argv | Where-Object { $null -ne $_ })
+    $sub = 'list'; $rest = @($argv)
+    if ($argv.Count -ge 1 -and $argv[0] -notmatch '^-') { $sub = ([string]$argv[0]).ToLower(); $rest = @($argv | Select-Object -Skip 1) }
+    elseif ($argv.Count -ge 1 -and $argv[0] -match '^-{1,2}(h|help|\?)$') { $sub = 'help'; $rest = @() }
+    $a = ConvertFrom-BookmarkArgs $rest
+    $file = if ($a.Options.ContainsKey('file')) { $a.Options['file'] } else { $null }
+    if ($null -eq $Profiles) { $Profiles = if (Get-Command Get-Profiles -ErrorAction SilentlyContinue) { @(Get-Profiles) } else { @() } }
+    $Profiles = @($Profiles)
+    $names = Get-ProfileReferenceNames $Profiles
+
+    switch ($sub) {
+      { $_ -eq 'list' -or $_ -eq 'ls' } {
+        $all = @(Get-Bookmarks -File $file)
+        if ($a.Options.ContainsKey('tags')) { $t = $a.Options['tags']; $all = @($all | Where-Object { @($_.tags) -contains $t }) }
+        Show-BookmarkList $all (Resolve-BookmarkFile -File $file) $Profiles
+        return 0
+      }
+      { $_ -eq 'add' -or $_ -eq 'new' } {
+        $existing = @(Get-Bookmarks -File $file)
+        $opt = $a.Options; $sw = $a.Switches
+        if (-not $opt.ContainsKey('name')) {
+          Write-BmHeader 'New bookmark'
+          $w = Read-BookmarkWizard $null $Profiles
+          $opt = $w.Options; $sw = $w.Switches
+        }
+        $rec = Merge-BookmarkOptions $null $opt $sw $Profiles
+        $rec = Complete-BookmarkRecord $rec @($existing | ForEach-Object { $_.id })
+        $saved = Save-Bookmarks -Bookmarks (@($existing) + $rec) -File $file -ProfileNames $names
+        Write-Host "  Bookmark added: $($rec.name) ($($rec.id))  -> $saved" -ForegroundColor Green
+        return 0
+      }
+      { $_ -eq 'edit' -or $_ -eq 'set' } {
+        if ($a.Positional.Count -lt 1) { throw (New-Object System.ArgumentException('Syntax: openconnectsg bookmark edit <name|id> [options]')) }
+        $existing = @(Get-Bookmarks -File $file)
+        $target = Find-Bookmark $existing $a.Positional[0]
+        $opt = $a.Options; $sw = $a.Switches
+        $changed = (@($opt.Keys | Where-Object { $_ -ne 'file' }).Count + $sw.Count)
+        if ($changed -eq 0) {
+          Write-BmHeader "Edit bookmark: $($target.name)"
+          Write-Host '  (Enter keeps the current value)' -ForegroundColor DarkGray
+          $w = Read-BookmarkWizard $target $Profiles
+          $opt = $w.Options; $sw = $w.Switches
+        }
+        $rec = Merge-BookmarkOptions $target $opt $sw $Profiles
+        $rec.id = $target.id; $rec.createdAt = $target.createdAt
+        $out = @($existing | ForEach-Object { if ($_.id -ieq $target.id) { $rec } else { $_ } })
+        $saved = Save-Bookmarks -Bookmarks $out -File $file -ProfileNames $names
+        Write-Host "  Bookmark updated: $($rec.name) ($($rec.id))  -> $saved" -ForegroundColor Green
+        return 0
+      }
+      { $_ -eq 'remove' -or $_ -eq 'rm' -or $_ -eq 'delete' -or $_ -eq 'del' } {
+        if ($a.Positional.Count -lt 1) { throw (New-Object System.ArgumentException('Syntax: openconnectsg bookmark remove <name|id> [-Force]')) }
+        $existing = @(Get-Bookmarks -File $file)
+        $target = Find-Bookmark $existing $a.Positional[0]
+        Write-Host "  Remove bookmark: $($target.name) ($($target.id))  $($target.host):$($target.port) via $($target.vpnProfile)" -ForegroundColor Yellow
+        if (-not ($a.Switches.ContainsKey('force') -or $a.Switches.ContainsKey('yes'))) {
+          $ans = Read-BookmarkInput 'Remove this bookmark? [y/N]' 'n'
+          if ($ans -notmatch '^(y|yes)$') { Write-Host '  Cancelled.' -ForegroundColor DarkGray; return 0 }
+        }
+        $out = @($existing | Where-Object { $_.id -ine $target.id })
+        $saved = Save-Bookmarks -Bookmarks $out -File $file -ProfileNames $names
+        Write-Host "  Bookmark removed: $($target.name)  -> $saved" -ForegroundColor Green
+        return 0
+      }
+      { $_ -eq 'show' -or $_ -eq 'info' } {
+        if ($a.Positional.Count -lt 1) { throw (New-Object System.ArgumentException('Syntax: openconnectsg bookmark show <name|id>')) }
+        $target = Find-Bookmark @(Get-Bookmarks -File $file) $a.Positional[0]
+        Show-BookmarkDetail $target $Profiles
+        return 0
+      }
+      'open' {
+        if ($a.Positional.Count -lt 1) { throw (New-Object System.ArgumentException('Syntax: openconnectsg open <name|id> [--no-connect] [--dry-run] [--no-check] [--yes]')) }
+        $target = Find-Bookmark @(Get-Bookmarks -File $file) $a.Positional[0]
+        return (Do-BookmarkOpen $target $Profiles $a.Switches)
+      }
+      'help' { Show-BookmarkUsage; return 0 }
+      default { Write-Host "Error: Unknown bookmark command '$sub'" -ForegroundColor Red; Show-BookmarkUsage; return 2 }
+    }
+  } catch [System.ArgumentException] {
+    Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+    Show-BookmarkUsage
+    return 2
+  } catch {
+    Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+    return 1
+  }
+}
+
+function Do-BookmarkOpen {
+  param($Bookmark, $Profiles = @(), [hashtable]$Switches = @{})
+  $b = $Bookmark
+  $plan = Get-BookmarkLaunchPlan $b
+  $p = Resolve-BookmarkProfile $Profiles $b.vpnProfile
+  if (-not $p) { throw "VPN profile '$($b.vpnProfile)' of bookmark '$($b.name)' is not registered (see: openconnectsg list)" }
+  $connected = ($p.Status -eq 'Running')
+  Write-BmHeader "Open: $($b.name)"
+  Write-Host ("  {0,-12}: {1} ({2})" -f 'Bookmark', $b.name, $b.id)
+  Write-Host ("  {0,-12}: {1}  [{2}]" -f 'VPN profile', $p.Name, $(if ($connected) { 'connected' } else { 'not connected' }))
+  Write-Host ("  {0,-12}: {1}" -f 'Launch', $plan.Display) -ForegroundColor DarkCyan
+  if ($Switches.ContainsKey('dryRun')) {
+    Write-Host '  Dry run: nothing was connected or started.' -ForegroundColor Yellow
+    Write-BmRule '='
+    return 0
+  }
+  throw 'Launching is not available yet in this build (use --dry-run).'
+}

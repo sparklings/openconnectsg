@@ -92,6 +92,8 @@ openconnectsg logs --level error   # Windows 이벤트 로그에서 오류 조�
 | `openconnectsg disconnect [<p\|all>]` | `down`, `stop` | 지정 프로필 또는 전체 활성 터널 안전 해제 |
 | `openconnectsg setup` | `add` | 새 VPN 프로필 추가 대화형 설정 마법사 |
 | `openconnectsg tray` | `gui` | 트레이 GUI 실행 (연결 제어, 네트워크/라우팅 뷰, 주소 경로 조회) |
+| `openconnectsg bookmark <list\|add\|edit\|remove\|show>` | `bm` | 호스트 북마크(SSH/Web/RDP ↔ VPN 프로필 매핑) 관리 |
+| `openconnectsg open <북마크>` | - | 매핑된 VPN을 (필요 시) 연결하고 SSH/브라우저/RDP 클라이언트 실행 (`--dry-run`, `--no-connect`) |
 | `openconnectsg logs [<p>]` | `log` | Windows 이벤트 로그(EVTX) 조회 (`--tail`, `--level`, `--raw`, `--gui`) |
 | `openconnectsg alias <p> <별칭>` | `label` | 프로필에 호출용 별칭 부여 |
 | `openconnectsg default <p>` | - | 기본 접속 대상 프로필 포인터 지정 |
