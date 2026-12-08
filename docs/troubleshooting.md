@@ -127,6 +127,7 @@ flowchart TD
      ```
   2. 또는 남아 있는 프로필을 한 번 연결합니다(`openconnectsg connect <profile>`). 연결 시 해당 프로필의 레거시 설정과 `logs\` 폴더가 정리됩니다.
 * 정리 후에는 `profiles\` 하위에 `*.log` 파일이 생성되지 않습니다.
+* **자동 점검(v1.2.1~)**: 트레이는 시작할 때 레거시 `logs\` 폴더와 NSSM 로그 값을 스스로 정리하고, 설치 폴더에 누락된 파일이 있으면 상태 표시줄에 알립니다. `openconnectsg version`의 *Install check* 줄로도 확인할 수 있으며, 누락이 있으면 `openconnectsg upgrade --force`를 실행하세요(구버전이 수행한 업그레이드는 자신이 아는 파일만 복사하므로 북마크 라이브러리·아이콘이 빠질 수 있습니다).
 
 ---
 

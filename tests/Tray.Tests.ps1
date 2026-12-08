@@ -7,7 +7,7 @@ Add-Type -AssemblyName System.Windows.Forms
 
 $script:root = Get-OcsRepoRoot
 $script:tray = Join-Path $script:root 'src\openconnectsg-tray.ps1'
-foreach ($fn in 'Get-StateText', 'Read-SharedText', 'Get-ListRowValues', 'Test-LightTheme', 'Get-ThemePalette', 'Get-StateColor', 'Get-OverallState', 'Get-ConnState') {
+foreach ($fn in 'Get-StateText', 'Read-SharedText', 'Get-ListRowValues', 'Test-LightTheme', 'Get-ThemePalette', 'Get-StateColor', 'Get-OverallState', 'Get-ConnState', 'Get-TrayInstallIssues', 'Clear-LegacyLogs') {
   . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:tray -Name $fn)))
 }
 $script:trayText = Get-Content -Raw $script:tray
@@ -61,6 +61,34 @@ Describe 'Tray state recovery across network changes (Get-ConnState is stateless
       (Get-OverallState @([pscustomobject]@{ State = $st }) $false) | Should Not Be 'Error'
     }
     ($seen -join ',') | Should Be 'Connected,Connecting,Connecting,Connecting,Connected'
+  }
+}
+
+Describe 'Tray self-check at start (#23 / #27)' {
+  It 'Get-TrayInstallIssues lists the same files as the CLI check' {
+    . ([scriptblock]::Create((Get-OcsFunctionText -Path (Join-Path $script:root 'src\openconnectsg.ps1') -Name 'Get-InstallIssues')))
+    $d = Join-Path ([System.IO.Path]::GetTempPath()) ('ocs-ti-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $d | Out-Null
+    try {
+      (@(Get-TrayInstallIssues $d) -join '|') | Should Be (@(Get-InstallIssues $d) -join '|')
+      @(Get-TrayInstallIssues $d).Count | Should BeGreaterThan 5
+      @(Get-TrayInstallIssues (Join-Path $script:root 'src')).Count | Should Be 0
+    } finally { Remove-Item -LiteralPath $d -Recurse -Force }
+  }
+  It 'Clear-LegacyLogs removes the legacy logs folder, is idempotent and leaves other files' {
+    $d = Join-Path ([System.IO.Path]::GetTempPath()) ('ocs-ll-' + [guid]::NewGuid().ToString('N') + '_notaservice')
+    New-Item -ItemType Directory -Path (Join-Path $d 'logs') -Force | Out-Null
+    Set-Content (Join-Path $d 'logs\out.log') 'x'; Set-Content (Join-Path $d 'openconnect.conf') 'server=x'
+    try {
+      (@(Clear-LegacyLogs $d) -join ',') | Should Be 'logs'
+      Test-Path (Join-Path $d 'logs') | Should Be $false
+      Test-Path (Join-Path $d 'openconnect.conf') | Should Be $true
+      @(Clear-LegacyLogs $d).Count | Should Be 0
+    } finally { Remove-Item -LiteralPath $d -Recurse -Force }
+  }
+  It 'the tray runs the check and the cleanup at start and shows missing files in the status bar' {
+    $script:trayText | Should Match 'Invoke-StartupSelfCheck'
+    $script:trayText | Should Match 'Get-TrayInstallIssues \$PSScriptRoot'
+    $script:trayText | Should Match '\$lblStatus\.Text = \$script:installIssue'
   }
 }
 
@@ -354,10 +382,11 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         $r.Exit | Should Be 0
         $r.ErrLog | Should BeNullOrEmpty
         @($r.Shots).Count | Should Be 7                      # normal, minimum size, bookmarks, tray menu, tray submenu, manager, editor
-        ($r.Shots | Where-Object { $_.Length -lt 5000 -and $_.Name -notlike '*menusub*' }).Count | Should Be 0   # the submenu is only two small items
+        (@($r.Shots | Where-Object { $_.Length -lt 5000 -and $_.Name -notlike '*menusub*' } | ForEach-Object { '{0}={1}' -f $_.Name, $_.Length }) -join ', ') | Should BeNullOrEmpty   # the submenu is only two small items; names the small shot on failure
         # Bookmark view (state dump works even when the desktop is locked and screenshots show the lock screen)
         $b = $r.State['bookmarks']
         $b.view | Should Be 'bookmarks'
+        $b.installIssue | Should BeNullOrEmpty      # the repository src folder is a complete installation
         $b.bookmarkListVisible | Should Be $true
         $b.profileListVisible | Should Be $false
         $b.quickConnectVisible | Should Be $true

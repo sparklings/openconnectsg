@@ -140,6 +140,15 @@ function Show-Banner {
   Write-Host ""
 }
 
+# Files every complete installation has next to openconnectsg.ps1. Returns the missing ones (empty = complete).
+# An upgrade started by an OLDER version only copies the files that version knew about, so new files can be missing afterwards.
+function Get-InstallIssues {
+  param([string]$BinDir)
+  $need = @('openconnectsg.ps1', 'openconnectsg.cmd', 'init-openconnectsg.ps1', 'openconnectsg-tray.ps1', 'openconnectsg-bookmarks.ps1',
+            'icons\ocsg-connected.ico', 'icons\ocsg-connecting.ico', 'icons\ocsg-disconnected.ico', 'icons\ocsg-error.ico')
+  return @($need | Where-Object { -not (Test-Path -LiteralPath (Join-Path $BinDir $_)) })
+}
+
 function Show-Version {
   Show-Banner "System & Version Information"
   Write-Host "  Version       : openconnectsg $script:Version" -ForegroundColor Green
@@ -147,6 +156,12 @@ function Show-Version {
   Write-Host "  Profiles Path : $root" -ForegroundColor DarkCyan
   Write-Host "  Repository    : https://github.com/sparklings/openconnectsg" -ForegroundColor DarkCyan
   Write-Host "  Documentation : https://github.com/sparklings/openconnectsg#readme" -ForegroundColor DarkCyan
+  $issues = @(Get-InstallIssues $PSScriptRoot)
+  if ($issues.Count -eq 0) { Write-Host "  Install check : OK (all files present)" -ForegroundColor Green }
+  else {
+    Write-Host "  Install check : INCOMPLETE - missing: $($issues -join ', ')" -ForegroundColor Yellow
+    Write-Host "                  Fix: run 'openconnectsg upgrade --force' in an administrator PowerShell." -ForegroundColor Yellow
+  }
   Write-Host ""
 }
 
@@ -1124,9 +1139,8 @@ function Do-Upgrade {
     Write-Host "   Target Version    : openconnectsg $newVer (Current: $script:Version)" -ForegroundColor White
 
     $cmp = Compare-VersionString $script:Version $newVer
-    $missingComponents = (-not (Test-Path (Join-Path $binDir 'openconnectsg-tray.ps1'))) -or
-                         (-not (Test-Path (Join-Path $binDir 'init-openconnectsg.ps1'))) -or
-                         (-not (Test-Path (Join-Path $binDir 'openconnectsg.cmd')))
+    $installIssues = @(Get-InstallIssues $binDir)
+    $missingComponents = $installIssues.Count -gt 0
 
     if ($cmp -le 0 -and -not $force -and -not $missingComponents) {
       Write-Host "   Status            : Already up to date. No upgrade required." -ForegroundColor Green
@@ -1140,7 +1154,7 @@ function Do-Upgrade {
     }
 
     if ($missingComponents -and $cmp -le 0) {
-      Write-Host "   Notice            : Missing core components detected in $binDir. Deploying missing files..." -ForegroundColor Yellow
+      Write-Host "   Notice            : Missing files detected in ${binDir}: $($installIssues -join ', '). Deploying them..." -ForegroundColor Yellow
     } elseif ($force -and $cmp -le 0) {
       Write-Host "   Notice            : Force flag specified. Reinstalling version $newVer..." -ForegroundColor Yellow
     }
@@ -1584,6 +1598,17 @@ $bookmarksLib = Join-Path $PSScriptRoot 'openconnectsg-bookmarks.ps1'
 if (-not (Test-Path $bookmarksLib)) { $bookmarksLib = Join-Path $binDir 'openconnectsg-bookmarks.ps1' }
 if (Test-Path $bookmarksLib) { . $bookmarksLib }
 
+# Bookmark commands need openconnectsg-bookmarks.ps1; an upgrade started by an older version may not have installed it.
+function Invoke-BookmarkCommand {
+  param([string[]]$Argv)
+  if (-not (Get-Command Do-Bookmark -ErrorAction SilentlyContinue)) {
+    Write-Host "Error: the host bookmark module (openconnectsg-bookmarks.ps1) is not installed next to openconnectsg.ps1." -ForegroundColor Red
+    Write-Host "       Run 'openconnectsg upgrade --force' in an administrator PowerShell to install the missing files." -ForegroundColor Yellow
+    return 1
+  }
+  return (Do-Bookmark $Argv)
+}
+
 # --- Entry point dispatch ---
 $action = if ($args.Count -ge 1) { [string]$args[0] } else { 'list' }
 $a1     = if ($args.Count -ge 2) { [string]$args[1] } else { $null }
@@ -1619,10 +1644,10 @@ try {
     'un'           { $exitCode = Do-Uninstall  $a1 }
     'purge'        { $exitCode = Do-Uninstall  $a1 }
     'service-run'  { Do-ServiceRun $a1 } # Daemon runner invoked by Windows Service
-    'bookmark'     { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
-    'bookmarks'    { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
-    'bm'           { $exitCode = Do-Bookmark @($args | Select-Object -Skip 1) }
-    'open'         { $exitCode = Do-Bookmark (@('open') + @($args | Select-Object -Skip 1)) }
+    'bookmark'     { $exitCode = Invoke-BookmarkCommand @($args | Select-Object -Skip 1) }
+    'bookmarks'    { $exitCode = Invoke-BookmarkCommand @($args | Select-Object -Skip 1) }
+    'bm'           { $exitCode = Invoke-BookmarkCommand @($args | Select-Object -Skip 1) }
+    'open'         { $exitCode = Invoke-BookmarkCommand (@('open') + @($args | Select-Object -Skip 1)) }
     'tray'         { $exitCode = Do-Tray }
     'gui'          { $exitCode = Do-Tray }
     'version'      { Show-Version }

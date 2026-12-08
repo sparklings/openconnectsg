@@ -222,6 +222,37 @@ function Get-TunnelAdapter($p) {
 }
 
 # Connected = service running AND tunnel adapter up with an address.
+# ---- Self-check at start (issues #23, #27) ----
+# Same list as Get-InstallIssues in openconnectsg.ps1 (a test keeps the two in sync): files an upgrade started by an older
+# version may not have installed.
+function Get-TrayInstallIssues([string]$BinDir) {
+  $need = @('openconnectsg.ps1', 'openconnectsg.cmd', 'init-openconnectsg.ps1', 'openconnectsg-tray.ps1', 'openconnectsg-bookmarks.ps1',
+            'icons\ocsg-connected.ico', 'icons\ocsg-connecting.ico', 'icons\ocsg-disconnected.ico', 'icons\ocsg-error.ico')
+  return @($need | Where-Object { -not (Test-Path -LiteralPath (Join-Path $BinDir $_)) })
+}
+
+# Legacy (<= v1.0.4c) text-log leftovers of one profile: NSSM AppStdout/AppStderr/rotate values and the logs\ folder. Idempotent.
+# Returns what was removed. Needs administrator rights for the registry part; a log file still held by a running service
+# is removed on a later start.
+function Clear-LegacyLogs([string]$ProfileDir) {
+  $removed = New-Object System.Collections.ArrayList
+  $name = Split-Path -Leaf $ProfileDir
+  try {
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name\Parameters"
+    if (Test-Path $key) {
+      $props = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+      foreach ($n in 'AppStdout', 'AppStderr', 'AppRotateFiles', 'AppRotateBytes') {
+        if ($props -and $null -ne $props.$n) { Remove-ItemProperty -Path $key -Name $n -ErrorAction SilentlyContinue; [void]$removed.Add($n) }
+      }
+    }
+  } catch { }
+  try {
+    $ld = Join-Path $ProfileDir 'logs'
+    if (Test-Path -LiteralPath $ld) { Remove-Item -LiteralPath $ld -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Test-Path -LiteralPath $ld)) { [void]$removed.Add('logs') } }
+  } catch { }
+  return $removed.ToArray()
+}
+
 function Get-ConnState($p) {
   if ($p.SvcStatus -ne 'Running') {
     if ($p.SvcStatus -match 'Pending') { return 'Connecting' }
@@ -1708,6 +1739,7 @@ function Update-All([switch]$Force) {
     if ($isAdmin) { $lblStatus.Text = "갱신 $(Get-Date -Format 'HH:mm:ss')" }
     else { $lblStatus.Text = '관리자 권한이 아니어서 보기 전용입니다.' }
   }
+  if ($script:installIssue) { $lblStatus.Text = $script:installIssue }
   if ($script:bmError) { $msg = '북마크 파일 오류: ' + $script:bmError; $lblStatus.Text = $msg.Substring(0, [Math]::Min(150, $msg.Length)) }
   Rebuild-Menu
   Update-Buttons
@@ -1832,6 +1864,7 @@ function Save-TrayState([string]$tag, [hashtable]$extra = @{}) {
     bookmarkListVisible = $lvBm.Visible; profileListVisible = $lv.Visible
     quickConnectVisible = $btnBmOpen.Visible; quickConnectEnabled = $btnBmOpen.Enabled; manageVisible = $btnBmManage.Visible
     menuTop = (& $menuText $menu.Items); menuBookmarkGroups = $groups
+    installIssue = [string]$script:installIssue; legacyCleaned = [int]$script:legacyCleaned
     headerPixels = (Get-HeaderPixels); menuProfileGroups = @($profMenu); menuRenderer = $menu.Renderer.GetType().Name
   }
   foreach ($k in $extra.Keys) { $o[$k] = $extra[$k] }
@@ -2036,6 +2069,22 @@ $form.Add_Shown({
   })
 $chkAuto.Checked = Test-AutoStart
 
+# Run once at start: tell the user about missing installation files and clean legacy text logs of every profile.
+function Invoke-StartupSelfCheck {
+  $script:installIssue = ''; $script:legacyCleaned = 0
+  $iss = @(Get-TrayInstallIssues $PSScriptRoot)
+  if ($iss.Count -gt 0) {
+    $script:installIssue = "설치 파일 누락: $($iss -join ', ') - 관리자 PowerShell에서 'openconnectsg upgrade --force' 를 실행하세요."
+    try { $tray.ShowBalloonTip(6000, 'OpenConnectSg', $script:installIssue, 'Warning') } catch { }
+  }
+  if ($isAdmin -and (Test-Path -LiteralPath $root)) {
+    foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+      if (@(Clear-LegacyLogs $d.FullName).Count -gt 0) { $script:legacyCleaned++ }
+    }
+  }
+}
+
+try { Invoke-StartupSelfCheck } catch { }
 if ($Hidden) {
   # Build state without showing the window
   $timer.Start(); $showTimer.Start(); Update-All -Force

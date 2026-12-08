@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (install self-check, [#23](https://github.com/sparklings/openconnectsg/issues/23) / [#27](https://github.com/sparklings/openconnectsg/issues/27))
+- **`Get-InstallIssues`**: lists missing required files (CLI, tray, bookmark library, icons) in the install folder. `openconnectsg version` prints an *Install check* line; `upgrade` treats a missing file as a reason to reinstall (so an upgrade started by an older version, which only copies its own file list, is completed by the next `upgrade`); `bookmark` / `open` stop with a clear message (`upgrade --force`) instead of a load error.
+- **Tray start self-check**: the tray shows the missing-file notice in its status bar and removes leftover legacy `logs\` folders and NSSM log values of profiles (the old-version upgrade case that previously waited for the next service start).
+
 ### Added (documentation and verification, [#11](https://github.com/sparklings/openconnectsg/issues/11))
 - **Docs**: `docs/architecture.md` chapter 6 (module layers, `open` dispatch pipeline, tray layout and `%LOCALAPPDATA%` store design as Mermaid diagrams), bookmark quick start in `README.md` and `docs/install-guide.md` (artifact table, tray bookmark features, CLI quick start).
 - **DPI layout audit**: `Get-LayoutIssues` (test hook in the tray) reports overlapping controls, controls outside their parent, clipped fixed-size text and status-bar items pushed out of the strip. The window smoke tests now run at 100 / 125 / 150 / 200 % (simulated) in light and dark and require an empty report for the main window (normal, minimum size, bookmark view), the bookmark manager and the editor dialog. Unit tests prove the audit detects each defect class.
