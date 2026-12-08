@@ -7,13 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [1.1.0] - 2026-12-08
 
-### Added (Host bookmarks, v1.1.0)
+### Added (Host bookmarks, [#6](https://github.com/sparklings/openconnectsg/issues/6) / [#7](https://github.com/sparklings/openconnectsg/issues/7) / [#8](https://github.com/sparklings/openconnectsg/issues/8))
 - **Data layer ([#6](https://github.com/sparklings/openconnectsg/issues/6))**: new module `openconnectsg-bookmarks.ps1` (functions only; also deployed by the installer and `upgrade`). `bookmarks.json` is resolved as `--file` > `OCSG_BOOKMARKS_FILE` > `%LOCALAPPDATA%\OpenConnectSg` > `%ProgramData%\OpenConnectSg` > `%ProgramFiles%\OpenConnectSg`; reads use the first existing file, writes always go to the user store (copy-on-write) and are atomic UTF-8 without BOM.
 - Strict validation: required `name`/`host`/`protocol`/`vpnProfile`, protocols `ssh|http|https|rdp`, port 1-65535 (protocol default 22/80/443/3389), the mapped VPN must be a registered profile name or alias, whitelisted fields only, secret-like keys (`password`, `token`, ...) are refused, host/user/path/sshKey character whitelists block command injection, duplicate id/name detection.
 - **CLI ([#7](https://github.com/sparklings/openconnectsg/issues/7))**: `openconnectsg bookmark list|add|edit|remove|show` (aliases `bm`, `ls`, `rm`) and `openconnectsg open <name|id>`. `add` without `-Name` and `edit` without options start an interactive wizard; `remove` asks `[y/N]` unless `-Force`. Output is an 80-column table that handles wide (Korean) characters. `open --dry-run` prints the VPN state and the command that would be started (Windows Terminal `wt.exe` / `ssh.exe`, `mstsc.exe`, default browser). Exit codes: 0 ok, 1 error, 2 usage.
 - **Launcher engine ([#8](https://github.com/sparklings/openconnectsg/issues/8))**: `open` detects the tunnel state (service Running + `OpenConnect Tunnel` adapter up), skips the connect step when already connected, otherwise connects the mapped VPN (only the `connect` step is elevated through UAC when the session is not an administrator) and waits up to `connectTimeout` seconds. Single-tunnel policy asks before switching away from another connected VPN (`--yes` skips). `--no-connect` (and `autoConnect=false`) stop with exit 1 instead of connecting. A TCP reachability check runs before the client starts (`--no-check` skips) with a cause list on failure. Clients: Windows Terminal/`ssh.exe` (`-p`, `-i`, `user@host`), default browser (URL without the default port), `mstsc.exe /v:host:port`. No secret is ever stored in a bookmark.
+
+### Fixed
+- Bookmark save: the atomic file swap is retried (up to 10 times with back-off) when the target is briefly locked by a virus scanner/indexer; a failure now removes the temp file and reports a clear error.
+
+### Notes
+- The tray GUI does not use bookmarks yet (planned for v1.2.0, [#9](https://github.com/sparklings/openconnectsg/issues/9)).
+- `open` starts SSH in Windows Terminal's default profile (`wt.exe new-tab --title <name> ssh ...`); the reachability check uses a TCP connect (3 s timeout) instead of `Test-NetConnection`.
 
 ---
 
