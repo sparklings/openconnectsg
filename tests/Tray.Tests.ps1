@@ -7,12 +7,12 @@ Add-Type -AssemblyName System.Windows.Forms
 
 $script:root = Get-OcsRepoRoot
 $script:tray = Join-Path $script:root 'src\openconnectsg-tray.ps1'
-foreach ($fn in 'Get-StateText', 'Read-SharedText', 'Get-ListRowValues', 'Test-LightTheme', 'Get-ThemePalette', 'Get-StateColor', 'Get-OverallState') {
+foreach ($fn in 'Get-StateText', 'Read-SharedText', 'Get-ListRowValues', 'Test-LightTheme', 'Get-ThemePalette', 'Get-StateColor', 'Get-OverallState', 'Get-ConnState') {
   . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:tray -Name $fn)))
 }
 $script:trayText = Get-Content -Raw $script:tray
 . (Join-Path $script:root 'src\openconnectsg-bookmarks.ps1')
-foreach ($fn in 'Get-BookmarkKindText', 'Get-BookmarkHealth', 'Get-BookmarkRowValues', 'Get-BookmarkGroups', 'New-BookmarkFromFields') {
+foreach ($fn in 'Get-BookmarkKindText', 'Get-BookmarkHealth', 'Get-BookmarkRowValues', 'Get-BookmarkGroups', 'New-BookmarkFromFields', 'Get-LayoutIssues') {
   . ([scriptblock]::Create((Get-OcsFunctionText -Path $script:tray -Name $fn)))
 }
 
@@ -28,6 +28,39 @@ Describe 'Tray helpers: Get-OverallState' {
   }
   It 'Disconnected otherwise (also for an empty list)' {
     Get-OverallState @() $false | Should Be 'Disconnected'
+  }
+}
+
+Describe 'Tray state recovery across network changes (Get-ConnState is stateless polling)' {
+  # The tray derives its state from the service + tunnel adapter on every tick, so a gateway blip, Wi-Fi switch or
+  # resume from sleep needs no event handling: the next tick shows the real state again.
+  $script:adapterUp = $true
+  function Get-TunnelAdapter($p) { if ($script:adapterUp) { return [pscustomobject]@{ Name = 'OpenConnect Tunnel' } } else { return $null } }
+  $svc = { param($status) [pscustomobject]@{ Name = 'openconnect_t_vpn1'; SvcStatus = $status } }
+  It 'running service + tunnel adapter = Connected' {
+    $script:adapterUp = $true
+    Get-ConnState (& $svc 'Running') | Should Be 'Connected'
+  }
+  It 'adapter disappears while the service keeps running (gateway blip / Wi-Fi switch) = Connecting, not Disconnected' {
+    $script:adapterUp = $false
+    Get-ConnState (& $svc 'Running') | Should Be 'Connecting'
+  }
+  It 'service restarting (StartPending / StopPending) = Connecting' {
+    Get-ConnState (& $svc 'StartPending') | Should Be 'Connecting'
+    Get-ConnState (& $svc 'StopPending') | Should Be 'Connecting'
+  }
+  It 'service stopped = Disconnected' {
+    Get-ConnState (& $svc 'Stopped') | Should Be 'Disconnected'
+  }
+  It 'full blip sequence ends back at Connected without ever reporting Error' {
+    $seen = @()
+    foreach ($step in @(@('Running', $true), @('Running', $false), @('StartPending', $false), @('Running', $false), @('Running', $true))) {
+      $script:adapterUp = $step[1]
+      $st = Get-ConnState (& $svc $step[0])
+      $seen += $st
+      (Get-OverallState @([pscustomobject]@{ State = $st }) $false) | Should Not Be 'Error'
+    }
+    ($seen -join ',') | Should Be 'Connected,Connecting,Connecting,Connecting,Connected'
   }
 }
 
@@ -229,6 +262,54 @@ Describe 'Tray icon assets (src\icons)' {
   }
 }
 
+Describe 'Tray layout audit (Get-LayoutIssues) detects what it claims to' {
+  $mk = {
+    $f = New-Object System.Windows.Forms.Form
+    $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(-3000, -3000); $f.ShowInTaskbar = $false
+    $f.ClientSize = New-Object System.Drawing.Size(300, 200)
+    return $f
+  }
+  It 'reports nothing for a well-formed layout' {
+    $f = & $mk
+    $b1 = New-Object System.Windows.Forms.Button; $b1.Text = 'OK'; $b1.SetBounds(10, 10, 80, 30)
+    $b2 = New-Object System.Windows.Forms.Button; $b2.Text = 'Cancel'; $b2.SetBounds(100, 10, 80, 30)
+    $f.Controls.AddRange(@($b1, $b2)); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    @(Get-LayoutIssues $f).Count | Should Be 0
+    $f.Dispose()
+  }
+  It 'reports overlapping siblings' {
+    $f = & $mk
+    $b1 = New-Object System.Windows.Forms.Button; $b1.Text = 'A'; $b1.SetBounds(10, 10, 80, 30)
+    $b2 = New-Object System.Windows.Forms.Button; $b2.Text = 'B'; $b2.SetBounds(60, 20, 80, 30)
+    $f.Controls.AddRange(@($b1, $b2)); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    (@(Get-LayoutIssues $f) -join '|') | Should Match 'overlap:'
+    $f.Dispose()
+  }
+  It 'reports a control extending outside its parent' {
+    $f = & $mk
+    $b = New-Object System.Windows.Forms.Button; $b.Text = 'Far'; $b.SetBounds(250, 10, 80, 30)
+    $f.Controls.Add($b); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    (@(Get-LayoutIssues $f) -join '|') | Should Match 'outside:'
+    $f.Dispose()
+  }
+  It 'reports fixed-size text that does not fit' {
+    $f = & $mk
+    $l = New-Object System.Windows.Forms.Label; $l.AutoSize = $false; $l.Text = 'A very long caption that cannot fit in this label'; $l.SetBounds(10, 10, 40, 20)
+    $f.Controls.Add($l); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    (@(Get-LayoutIssues $f) -join '|') | Should Match 'clipped:'
+    $f.Dispose()
+  }
+  It 'reports status-bar items that no longer fit' {
+    $f = & $mk
+    $ss = New-Object System.Windows.Forms.StatusStrip; $ss.LayoutStyle = 'HorizontalStackWithOverflow'
+    foreach ($i in 1..6) { $it = New-Object System.Windows.Forms.ToolStripStatusLabel; $it.Text = ('very long status item number ' + $i); [void]$ss.Items.Add($it) }
+    $f.Controls.Add($ss); $f.Show(); [System.Windows.Forms.Application]::DoEvents()
+    $r = (@(Get-LayoutIssues $f) -join '|')
+    $f.Dispose()
+    $r | Should Match 'status item'
+  }
+}
+
 Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
   $interactive = [Environment]::UserInteractive
   $run = {
@@ -258,7 +339,7 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
     return [pscustomobject]@{ Done = $done; Exit = $p.ExitCode; State = $state; Store = @(Get-Bookmarks -File $store); Shots = @(Get-ChildItem $snap -Filter *.png -ErrorAction SilentlyContinue); ErrLog = $(if (Test-Path $errLog) { Get-Content -Raw $errLog } else { '' }); Dir = $tmp }
   }
 
-  foreach ($case in @(@('light', ''), @('dark', ''), @('light', '2'))) {
+  foreach ($case in @(@('light', ''), @('dark', ''), @('light', '1.25'), @('dark', '1.5'), @('light', '2'))) {
     $th = $case[0]; $sc = $case[1]
     $label = "$th theme" + $(if ($sc) { ", simulated ${sc}x DPI" } else { '' })
     It "starts, renders and exits cleanly ($label)" {
@@ -283,6 +364,12 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         (@($b.menuTop) -join '|') | Should Match '북마크 \(Bookmarks\)'
         (@($b.menuBookmarkGroups) -join '|') | Should Match 'Prod Web 01  \(SSH\) ; Confluence  \(Web\)'
         (@($b.menuBookmarkGroups) -join '|') | Should Match 'gone-vpn \(미등록\) =>'
+        # Layout audit at this DPI scale: no overlap, no controls outside their parent, no clipped text (all stages and dialogs)
+        foreach ($stage in 'normal', 'min', 'bookmarks', 'editor', 'managerwin') {
+          $st = $r.State[$stage]
+          $st | Should Not BeNullOrEmpty
+          (@($st.layoutIssues) -join ' ; ') | Should BeNullOrEmpty
+        }
         # Editor: protocol change sets the default port and enables the matching fields
         $e = $r.State['editor']
         $e.editorProtocols | Should Be 'ssh,http,https,rdp'
@@ -302,5 +389,16 @@ Describe 'Tray window smoke test (real WinForms window, isolated instance)' {
         @($r.Store).Count | Should Be 4
       } finally { Remove-Item $r.Dir -Recurse -Force -ErrorAction SilentlyContinue }
     }
+  }
+}
+
+Describe 'Tray residency (accelerated soak, tests\tools\Measure-TrayResidency.ps1)' {
+  It 'shows no handle / GDI / USER / memory growth over repeated view switches, rebuilds, theme changes, hide/show and dialogs' {
+    if (-not [Environment]::UserInteractive) { Set-TestInconclusive 'needs an interactive desktop session'; return }
+    $r = & (Join-Path $script:root 'tests\tools\Measure-TrayResidency.ps1') -Cycles 100
+    $r.ErrorLog | Should BeNullOrEmpty
+    @($r.Samples).Count | Should BeGreaterThan 7
+    $detail = "growth: $(($r.Growth.Keys | ForEach-Object { '{0}={1}' -f $_, $r.Growth[$_] }) -join ', ')"
+    if (-not $r.Passed) { throw "resource growth above limits ($detail)" }
   }
 }

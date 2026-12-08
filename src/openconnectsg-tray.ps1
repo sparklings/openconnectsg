@@ -50,6 +50,7 @@ if (-not ('OcsgTray.Native' -as [type])) {
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr handle);
+[DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
 [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 [DllImport("user32.dll", EntryPoint = "SendMessage")] public static extern IntPtr SendMessagePoint(IntPtr hWnd, int msg, IntPtr wParam, ref POINT lParam);
 [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int value, int size);
@@ -1569,6 +1570,50 @@ function Save-TrayState([string]$tag, [hashtable]$extra = @{}) {
   [System.IO.File]::WriteAllText((Join-Path $env:OCSG_TRAY_SNAPSHOT "state-$tag.json"), ($o | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
 }
 
+# Test hook: layout audit of a window at the current (simulated) DPI scale.
+# Reports controls that extend outside their parent, overlapping siblings, text wider/taller than its control,
+# and status-bar items pushed out of the main strip. An empty result means no overlap / clipping was detected.
+function Get-LayoutIssues($root) {
+  $issues = New-Object System.Collections.ArrayList
+  $name = { param($c) $t = [string]$c.Text; if ($t.Length -gt 16) { $t = $t.Substring(0, 16) }; ('{0}[{1}]' -f $c.GetType().Name, $t) }
+  $walk = $null
+  $walk = {
+    param($parent)
+    $kids = @($parent.Controls | Where-Object { $_.Visible })
+    $client = $parent.ClientRectangle
+    foreach ($c in $kids) {
+      $b = $c.Bounds
+      if ($c.Dock -eq 'None' -and ($b.Left -lt -1 -or $b.Top -lt -1 -or $b.Right -gt ($client.Width + 1) -or $b.Bottom -gt ($client.Height + 1))) {
+        if (-not ($parent -is [System.Windows.Forms.ScrollableControl] -and $parent.AutoScroll)) { [void]$issues.Add(("outside: {0} {1} not inside {2} {3}x{4}" -f (& $name $c), $b, (& $name $parent), $client.Width, $client.Height)) }
+      }
+      # AutoSize controls were sized to their text by WinForms itself (a cut-off would show up as 'outside'); only fixed-size ones are measured
+      if (($c -is [System.Windows.Forms.ButtonBase] -or $c -is [System.Windows.Forms.Label]) -and $c.Text -and -not $c.AutoSize) {
+        $m = [System.Windows.Forms.TextRenderer]::MeasureText($c.Text, $c.Font, (New-Object System.Drawing.Size(65535, 65535)), [System.Windows.Forms.TextFormatFlags]::NoPadding)
+        if ($m.Width -gt $c.ClientSize.Width -or $m.Height -gt $c.ClientSize.Height) {
+          [void]$issues.Add(("clipped: {0} text {1}x{2} > client {3}x{4}" -f (& $name $c), $m.Width, $m.Height, $c.ClientSize.Width, $c.ClientSize.Height))
+        }
+      }
+    }
+    $free = @($kids | Where-Object { $_.Dock -eq 'None' })
+    for ($i = 0; $i -lt $free.Count; $i++) {
+      for ($j = $i + 1; $j -lt $free.Count; $j++) {
+        if ($free[$i].Bounds.IntersectsWith($free[$j].Bounds)) { [void]$issues.Add(("overlap: {0} x {1} in {2}" -f (& $name $free[$i]), (& $name $free[$j]), (& $name $parent))) }
+      }
+    }
+    foreach ($c in $kids) { if ($c -is [System.Windows.Forms.SplitContainer]) { & $walk $c.Panel1; & $walk $c.Panel2 } else { & $walk $c } }
+  }
+  & $walk $root
+  foreach ($ss in @($root.Controls | Where-Object { $_ -is [System.Windows.Forms.StatusStrip] })) {
+    $items = @($ss.Items | Where-Object { $_.Visible })
+    foreach ($it in $items) {
+      if ($it.Placement -ne 'Main') { [void]$issues.Add(("status item pushed out: {0} ({1})" -f $it.Text, $it.Placement)) }
+      elseif ($it.Bounds.Right -gt ($ss.ClientRectangle.Width + 1)) { [void]$issues.Add(("status item outside: {0}" -f $it.Text)) }
+    }
+    for ($i = 0; $i -lt $items.Count; $i++) { for ($j = $i + 1; $j -lt $items.Count; $j++) { if ($items[$i].Placement -eq 'Main' -and $items[$j].Placement -eq 'Main' -and $items[$i].Bounds.IntersectsWith($items[$j].Bounds)) { [void]$issues.Add(("status items overlap: {0} x {1}" -f $items[$i].Text, $items[$j].Text)) } } }
+  }
+  return $issues.ToArray()   # callers wrap the call in @() so that 0 or 1 results are still arrays
+}
+
 $tray.Add_MouseClick({ if ($_.Button -eq 'Left') { Show-Main } })
 $tray.Add_BalloonTipClicked({ Show-Main })
 
@@ -1613,8 +1658,44 @@ $form.Add_Shown({
     $timer.Start(); $showTimer.Start()
     try { Update-All -Force } catch { $lblStatus.Text = "갱신 오류: $($_.Exception.Message)" }
     Set-WindowIcons (Get-OverallState $script:profiles $script:lastFailed)
+    # Test hook: OCSG_TRAY_SOAK=<cycles> (with OCSG_TRAY_SNAPSHOT=<dir>) runs an accelerated residency test: every cycle switches the view,
+    # rebuilds lists/menu/report, now and then re-applies the theme, hides/shows the window and opens the manager dialog.
+    # Handle / GDI / USER / memory samples go to soak.json (tests	ools\Measure-TrayResidency.ps1, Tray.Tests.ps1)
+    if ($env:OCSG_TRAY_SOAK -and $env:OCSG_TRAY_SNAPSHOT) {
+      $script:soak = @{ n = 0; total = [int]$env:OCSG_TRAY_SOAK; samples = (New-Object System.Collections.ArrayList); dialogs = 0 }
+      $soakT = New-Object System.Windows.Forms.Timer
+      $soakT.Interval = 40
+      $soakT.Add_Tick({
+          param($sender, $ea)
+          $sender.Stop()
+          try {
+            $script:soak.n++
+            $n = $script:soak.n
+            $toBm = ($n % 2 -eq 1)
+            if ($toBm) { $rbBookmarks.Checked = $true } else { $rbProfiles.Checked = $true }
+            Update-All -Force
+            if ($n % 7 -eq 0) { $script:isLight = -not $script:isLight; $script:pal = Get-ThemePalette $script:isLight; Apply-Theme }
+            if ($n % 5 -eq 0) { $form.Hide(); Show-Main }
+            if ($n % 15 -eq 0) { $script:dlgHook = { param($d) $d.Close() }; Show-BookmarkManager; $script:soak.dialogs++ }
+            [System.Windows.Forms.Application]::DoEvents()
+            if ($n % 10 -eq 0) {
+              [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+              $pr = [System.Diagnostics.Process]::GetCurrentProcess(); $pr.Refresh()
+              [void]$script:soak.samples.Add([ordered]@{
+                  cycle = $n; handles = $pr.HandleCount; gdi = [int][OcsgTray.Native]::GetGuiResources($pr.Handle, 0); user = [int][OcsgTray.Native]::GetGuiResources($pr.Handle, 1)
+                  privateMB = [math]::Round($pr.PrivateMemorySize64 / 1MB, 1); workingSetMB = [math]::Round($pr.WorkingSet64 / 1MB, 1)
+                  managedMB = [math]::Round([GC]::GetTotalMemory($false) / 1MB, 1); threads = $pr.Threads.Count })
+            }
+          } catch { [System.IO.File]::AppendAllText($script:errLog, "soak: $($_ | Out-String)`r`n") }
+          if ($script:soak.n -ge $script:soak.total) {
+            [System.IO.File]::WriteAllText((Join-Path $env:OCSG_TRAY_SNAPSHOT 'soak.json'), ([ordered]@{ cycles = $script:soak.n; dialogs = $script:soak.dialogs; samples = @($script:soak.samples) } | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+            Exit-Tray
+          } else { $sender.Start() }
+        })
+      $soakT.Start()
+    }
     # Test hook: OCSG_TRAY_SNAPSHOT=<dir> saves a screenshot of the window and exits (used by tests/tools only)
-    if ($env:OCSG_TRAY_SNAPSHOT) {
+    elseif ($env:OCSG_TRAY_SNAPSHOT) {
       $snap = New-Object System.Windows.Forms.Timer
       $snap.Interval = 3000
       $snap.Add_Tick({
@@ -1632,19 +1713,22 @@ $form.Add_Shown({
               $bmp.Save((Join-Path $env:OCSG_TRAY_SNAPSHOT ('tray-{0}-{1}x-{2}.png' -f $theme, $script:uiScale, $tag)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
             }
             & $shot 'normal'
+            Save-TrayState 'normal' @{ layoutIssues = @(Get-LayoutIssues $form) }
             # Smallest allowed window with a very long lookup result: nothing may overlap
             $txtLookRes.Text = '203.0.113.45 → 일반 네트워크 · 이더넷 [회사 내부망 Corporate-Network-Segment-A] · 출발 IP 192.168.100.123 → 게이트웨이 192.168.100.1 (매우 긴 결과 텍스트 줄바꿈 확인용)'
             $form.Size = $form.MinimumSize; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 500
             & $shot 'min'
+            Save-TrayState 'min' @{ layoutIssues = @(Get-LayoutIssues $form) }
             # Bookmark view, management dialog and editor dialog
             $form.Size = New-Object System.Drawing.Size((S 780), (S 640)); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300
             $rbBookmarks.Checked = $true; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 800
             & $shot 'bookmarks'
-            Save-TrayState 'bookmarks'
+            Save-TrayState 'bookmarks' @{ layoutIssues = @(Get-LayoutIssues $form) }
             # Scripted add + edit through the real dialogs and handlers (also proves the store is written)
             $script:dlgHook = {
               param($d)
               Save-WindowShot $d 'manager'
+              Save-TrayState 'managerwin' @{ layoutIssues = @(Get-LayoutIssues $d) }
               $m = $script:mg
               $before = @($m.List.Items | ForEach-Object { ($_.SubItems | ForEach-Object { $_.Text }) -join '|' })
               $script:dlgHook = {
@@ -1657,7 +1741,7 @@ $form.Add_Shown({
                 $e.Tags.Text = 'a,b'
                 $dump = @{ editorProtocols = (@($e.Proto.Items) -join ','); editorVpnItems = $e.Vpn.Items.Count; editorVpnIndex = $e.Vpn.SelectedIndex
                            editorPortAfterHttps = $e.Port.Text; editorPathEnabled = $e.Path.Enabled; editorKeyEnabled = $e.Key.Enabled
-                           editorBounds = "$($e2.Width)x$($e2.Height)"; managerBefore = ($before -join ' ; ') }
+                           editorBounds = "$($e2.Width)x$($e2.Height)"; managerBefore = ($before -join ' ; '); layoutIssues = @(Get-LayoutIssues $e2) }
                 Save-TrayState 'editor' $dump
                 $e2.AcceptButton.PerformClick()
               }

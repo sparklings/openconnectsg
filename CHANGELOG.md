@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added (documentation and verification, [#11](https://github.com/sparklings/openconnectsg/issues/11))
+- **Docs**: `docs/architecture.md` chapter 6 (module layers, `open` dispatch pipeline, tray layout and `%LOCALAPPDATA%` store design as Mermaid diagrams), bookmark quick start in `README.md` and `docs/install-guide.md` (artifact table, tray bookmark features, CLI quick start).
+- **DPI layout audit**: `Get-LayoutIssues` (test hook in the tray) reports overlapping controls, controls outside their parent, clipped fixed-size text and status-bar items pushed out of the strip. The window smoke tests now run at 100 / 125 / 150 / 200 % (simulated) in light and dark and require an empty report for the main window (normal, minimum size, bookmark view), the bookmark manager and the editor dialog. Unit tests prove the audit detects each defect class.
+- **Residency check**: `OCSG_TRAY_SOAK=<cycles>` test hook plus `tests\tools\Measure-TrayResidency.ps1` (accelerated soak: view switches, list/menu/report rebuilds, theme changes, hide/show, manager dialog; handle / GDI / USER / memory early-vs-late growth with limits). A short soak runs in the test suite; `-ProcessId` mode samples a real tray for long runs (e.g. 24 h).
+- **Network change recovery**: tests for the stateless state derivation (adapter gone while the service runs = Connecting, restart = Connecting, never Error; returns to Connected).
+
+---
+
 ## [1.2.0] - 2026-12-08
 
 ### Added (Tray GUI host bookmarks, [#9](https://github.com/sparklings/openconnectsg/issues/9))

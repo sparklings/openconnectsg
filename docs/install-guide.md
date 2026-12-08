@@ -30,6 +30,7 @@
 | **CLI Dispatcher** | `C:\Program Files\OpenConnect\bin\openconnectsg.ps1` | 핵심 CLI 엔진, 데몬 제어, 프로필 관리, 프로세스 감시 |
 | **PATH Shuttle** | `C:\Program Files\OpenConnect\bin\openconnectsg.cmd` | 어디서나 `openconnectsg` 명령어를 호출할 수 있게 해주는 CMD 셔틀 |
 | **Tray GUI** | `C:\Program Files\OpenConnect\bin\openconnectsg-tray.ps1` | WinForms 시스템 트레이 상주 프로그램 및 실시간 라우트 분석기 |
+| **Bookmarks Module** | `C:\Program Files\OpenConnect\bin\openconnectsg-bookmarks.ps1` | 호스트 북마크(`bookmark`/`bm`/`open`) 데이터·CLI·실행 엔진 모듈. 북마크 데이터는 `%LOCALAPPDATA%\OpenConnectSg\bookmarks.json` 에 사용자별로 저장 |
 | **Setup Wizard** | `C:\Program Files\OpenConnect\bin\init-openconnectsg.ps1` | 프로필 초기 구성 및 서버 인증서 Pin(RFC7469) 자동 추출 마법사 |
 | **Installer** | `C:\Program Files\OpenConnect\bin\install-openconnectsg.ps1` | 시스템 자동 설치, 버전 갱신 및 완전 삭제(Purge) 유틸리티 |
 | **Start Menu Shortcut** | `%ProgramData%\Microsoft\Windows\Start Menu\Programs\OpenConnectSg.lnk` | 모든 사용자의 Windows 시작 메뉴에 등록되는 Tray GUI 바로가기 |
@@ -211,6 +212,25 @@ openconnectsg setup
 * **Windows 로그인 시 자동 시작 (Logon Auto-Start)**:
   - 트레이 컨텍스트 메뉴에서 **"Start automatically on Windows logon"** 을 체크합니다.
   - Windows 작업 스케줄러(Task Scheduler)에 `OpenConnectSg Tray` 작업이 최고 권한(`RunLevel=Highest`)으로 등록되어, PC 재부팅 및 윈도우 로그인 시 사용자가 직접 실행하지 않아도 백그라운드 트레이로 자동 실행됩니다.
+
+* **호스트 북마크 (v1.2.0+)**:
+  - 상태 창 상단의 **VPN 프로필 / 호스트 북마크** 버튼으로 목록을 전환합니다. 북마크 목록에는 상태(●), 이름, 대상(`host:port`), 종류(SSH/Web/RDP), 매핑된 VPN이 표시됩니다.
+  - 항목을 더블클릭하거나 `Enter`, **Quick Connect** 버튼을 누르면 터널 확인 → (필요 시) 자동 연결 → SSH/브라우저/RDP 실행 순으로 진행됩니다. 다른 VPN이 연결되어 있으면 단일 터널 정책에 따라 전환 여부를 먼저 묻습니다.
+  - 트레이 우클릭 메뉴 **북마크 ▸ [VPN 프로필] ▸ 항목** 으로도 바로 실행할 수 있습니다.
+  - `Ctrl+B` 또는 **북마크 관리** 버튼으로 추가/수정/삭제 창을 엽니다. 입력 검증과 저장소는 CLI(`openconnectsg bookmark`)와 동일하며, 비밀번호는 저장하지 않습니다.
+
+### 6.3. Host Bookmark Quickstart (CLI)
+
+```powershell
+openconnectsg bm add -Name "Prod Web 01" -Host 10.20.1.15 -Proto ssh -User ops -Vpn office
+openconnectsg bm list
+openconnectsg open "Prod Web 01"      # VPN 미연결 시 자동 연결(UAC) 후 Windows Terminal 에서 ssh 실행
+openconnectsg open "Prod Web 01" --dry-run
+```
+
+- 클라이언트: `ssh` → `wt.exe new-tab … ssh`(없으면 `ssh.exe`), `http(s)` → 기본 브라우저, `rdp` → `mstsc.exe`.
+- 저장 위치와 우선순위, 종료 코드, 전체 옵션은 [서브커맨드 매뉴얼 3.15](subcommand-manual.md#315-bookmark--bm--open-host-bookmarks) 와 [아키텍처 6장](architecture.md#6-host-bookmark-architecture-v110--tray-v120)을 참고하세요.
+- 업그레이드(`openconnectsg upgrade`)는 `openconnectsg-bookmarks.ps1` 도 함께 배포하며, 북마크 데이터(`%LOCALAPPDATA%`)는 건드리지 않습니다.
 
 ---
 

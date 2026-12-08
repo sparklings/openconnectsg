@@ -71,7 +71,18 @@ openconnectsg tray
 > 현재 연결의 물리 네트워크 경로, VPN IP/DNS, Full/Split Tunnel 여부 및 서브넷 계층도 확인과 특정 주소 라우팅 조회를 지원합니다.
 > **호스트 북마크**: 목록 위 *호스트 북마크* 탭에서 더블클릭/`Enter`/**Quick Connect** 로 필요 시 VPN 연결 후 SSH·웹·RDP를 바로 실행하고, 트레이 우클릭 메뉴 **북마크 → [VPN 프로필] → 항목** 으로도 실행합니다. `Ctrl+B` 로 북마크 추가/수정/삭제 창을 엽니다.
 
-### 4) Routine VPN Operations
+### 4) Host Bookmarks (SSH / Web / RDP)
+접속 대상을 VPN 프로필에 매핑해 두면 한 번의 명령으로 "터널 확인 → (필요 시) 자동 연결 → 도달성 점검 → 클라이언트 실행"까지 수행합니다.
+```powershell
+openconnectsg bm add -Name "Prod Web 01" -Host 10.20.1.15 -Proto ssh -User ops -Vpn office
+openconnectsg bm add -Name Wiki -Host wiki.corp -Proto https -Vpn office   # 옵션 없이 `bm add` 만 입력하면 대화형 마법사
+openconnectsg bm list                      # 북마크 목록 (ID/NAME/TARGET/PROTO/VPN/AUTO)
+openconnectsg open "Prod Web 01"           # 필요 시 VPN 연결 후 Windows Terminal(ssh) 실행
+openconnectsg open Wiki --dry-run          # 실행 없이 단계별 계획만 출력
+```
+> 북마크는 `%LOCALAPPDATA%\OpenConnectSg\bookmarks.json` 에 저장되며 비밀번호는 저장하지 않습니다. 트레이 GUI(`Ctrl+B`)에서도 동일한 저장소를 편집할 수 있습니다. 전체 문법은 [서브커맨드 매뉴얼 3.15](docs/subcommand-manual.md#315-bookmark--bm--open-host-bookmarks), 구조는 [아키텍처 6장](docs/architecture.md)을 참고하세요.
+
+### 5) Routine VPN Operations
 ```powershell
 openconnectsg list                 # 등록된 프로필 목록 및 연결 상태 확인
 openconnectsg connect 1            # 1번 프로필로 연결 (기존 활성 터널 자동 해제)
